@@ -31,19 +31,23 @@ import (
 	"agi-assistant/config"
 	authapp "agi-assistant/internal/application/auth"
 	"agi-assistant/internal/application/chat"
+	skillapp "agi-assistant/internal/application/skill"
 	authdomain "agi-assistant/internal/domain/auth"
 	"agi-assistant/internal/infrastructure/eventbus"
+	"agi-assistant/internal/infrastructure/llm"
 	"agi-assistant/internal/infrastructure/persistence/chathistory"
 	"agi-assistant/internal/infrastructure/persistence/documentrepo"
 	"agi-assistant/internal/infrastructure/persistence/longterm"
 	"agi-assistant/internal/infrastructure/persistence/preference"
 	"agi-assistant/internal/infrastructure/persistence/ragchunk"
+	"agi-assistant/internal/infrastructure/persistence/skillrepo"
 	"agi-assistant/internal/infrastructure/persistence/snapshot"
 	"agi-assistant/internal/infrastructure/persistence/userrepo"
 	"agi-assistant/internal/infrastructure/platform/es"
 	"agi-assistant/internal/infrastructure/platform/kafka"
 	"agi-assistant/internal/infrastructure/platform/milvus"
 	"agi-assistant/internal/infrastructure/platform/postgres"
+	"agi-assistant/internal/infrastructure/skillhub"
 	"agi-assistant/internal/interfaces/http/handler"
 	"agi-assistant/internal/pkg/logger"
 	"context"
@@ -88,6 +92,16 @@ func main() {
 	esClient, esStatus := es.Connect(cfg.ESConfig)
 	kafkaWriter, kafkaStatus := kafka.Connect(cfg.KafkaConfig)
 
+	// ── Skill 广场服务（供 agent 主循环拉取已开启 skill + HTTP handler 使用）──
+	var skillHub *skillhub.Client
+	if cfg.SkillHubEnabled {
+		skillHub = skillhub.NewClient(
+			cfg.SkillHubGitHubToken, cfg.SkillHubKeyword,
+			time.Duration(cfg.SkillHubCacheTTLMin)*time.Minute,
+		)
+	}
+	skillSvc := skillapp.NewService(skillrepo.NewPGRepo(pgDB), skillHub, llm.New(cfg), cfg.SkillHubEnabled)
+
 	// ── 仓储层（接口实现）──
 	deps := chat.Deps{
 		ChatRepo:     chathistory.NewPGRepo(pgDB),
@@ -103,10 +117,30 @@ func main() {
 			"elasticsearch": esStatus,
 			"kafka":         kafkaStatus,
 		},
+		EnabledSkillTools: skillSvc.EnabledTools,
 	}
 
 	// ── 初始化 UnifiedAgent + Auth Service + HTTP Server ──
 	a := chat.New(cfg, deps)
+
+	// 补充「agent 内部初始化」的中间件状态到 banner / status：
+	// Neo4j 知识图谱、命令沙箱、Skill 广场都是在 agent 内部装配的，
+	// 平台层 4 件套之外，这里回填便于启动横幅与 /api/status 一并展示。
+	if kg := a.KG(); kg != nil && kg.Available() {
+		deps.InfraStatus["neo4j"] = "connected"
+	} else {
+		deps.InfraStatus["neo4j"] = "disconnected"
+	}
+	if sb := a.Sandbox(); sb != nil {
+		deps.InfraStatus["sandbox"] = sb.Backend()
+	} else {
+		deps.InfraStatus["sandbox"] = "disabled"
+	}
+	if cfg.SkillHubEnabled {
+		deps.InfraStatus["skillhub"] = "enabled"
+	} else {
+		deps.InfraStatus["skillhub"] = "disabled"
+	}
 
 	// pprof 是"暴露内部信息"的端点，配置错误会直接泄漏 goroutine 栈 / heap。
 	// 开启但没配 admin token 视为 misconfig，启动期直接失败——不给"以为安全其实不安全"的机会。
@@ -122,7 +156,7 @@ func main() {
 	}
 	authSvc := authapp.NewService(userrepo.NewPGRepo(pgDB), issuer)
 
-	srv := newHTTPServer(cfg, a, authSvc, issuer)
+	srv := newHTTPServer(cfg, a, authSvc, issuer, skillSvc)
 
 	// ── 监听信号 + 启动 server ──
 	// signal.NotifyContext 会在收到 SIGINT/SIGTERM 时 cancel ctx，
@@ -178,8 +212,8 @@ func main() {
 
 // newHTTPServer 装配 chi.Router + 三大 timeout。
 // 单独抽出便于测试（直接 srv.Handler.ServeHTTP）和未来加 TLS。
-func newHTTPServer(cfg *config.APIConfig, a *chat.UnifiedAgent, authSvc *authapp.Service, issuer *authdomain.TokenIssuer) *http.Server {
-	h := handler.New(a, authSvc, issuer, cfg)
+func newHTTPServer(cfg *config.APIConfig, a *chat.UnifiedAgent, authSvc *authapp.Service, issuer *authdomain.TokenIssuer, skills *skillapp.Service) *http.Server {
+	h := handler.New(a, authSvc, issuer, cfg, skills)
 	return &http.Server{
 		Addr:              ":" + cfg.ServerPort,
 		Handler:           h.Handler(),
@@ -206,6 +240,13 @@ func printBanner(cfg *config.APIConfig, status map[string]string) {
 	fmt.Printf("[INFO] PostgreSQL    %s:%d (%s)\n", cfg.PGHost, cfg.PGPort, status["pg"])
 	fmt.Printf("[INFO] ElasticSearch %s\n", status["elasticsearch"])
 	fmt.Printf("[INFO] Kafka         %s\n", status["kafka"])
+	fmt.Printf("[INFO] Neo4j(KG)     %s\n", status["neo4j"])
+	fmt.Printf("[INFO] Sandbox       %s\n", status["sandbox"])
+	skillhub := status["skillhub"]
+	if skillhub == "enabled" {
+		skillhub = fmt.Sprintf("enabled (keyword: %s)", cfg.SkillHubKeyword)
+	}
+	fmt.Printf("[INFO] Skill广场      %s\n", skillhub)
 
 	fmt.Println("----------------------------------------")
 	fmt.Println("[READY] 道阻且长，行则将至。")

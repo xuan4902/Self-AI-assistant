@@ -142,6 +142,25 @@ func BootstrapSchema(pg *sql.DB) {
 		`ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS version_id TEXT`,
 		`ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS section TEXT`,
 		`CREATE INDEX IF NOT EXISTS idx_rag_chunks_document ON rag_chunks(document_id, version_id)`,
+		// Skill 广场：用户已安装的 skill（多租户，(user_id, skill_id) 唯一）。
+		// enabled 为开关；主 Agent 主循环只扫描 enabled=TRUE 的 skill。
+		`CREATE TABLE IF NOT EXISTS installed_skills (
+			user_id         TEXT NOT NULL,
+			skill_id        TEXT NOT NULL,
+			name            TEXT NOT NULL,
+			description     TEXT NOT NULL DEFAULT '',
+			category        TEXT NOT NULL DEFAULT 'office',
+			source          TEXT NOT NULL,
+			source_url      TEXT,
+			invocation      TEXT NOT NULL DEFAULT 'prompt',
+			endpoint        TEXT,
+			prompt_template TEXT,
+			params          JSONB NOT NULL DEFAULT '[]',
+			enabled         BOOLEAN NOT NULL DEFAULT FALSE,
+			installed_at    TIMESTAMP DEFAULT NOW(),
+			PRIMARY KEY (user_id, skill_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_skills_user_enabled ON installed_skills(user_id, enabled)`,
 	}
 	for _, ddl := range ddls {
 		if _, err := pg.Exec(ddl); err != nil {
