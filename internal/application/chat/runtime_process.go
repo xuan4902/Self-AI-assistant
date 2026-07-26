@@ -19,6 +19,7 @@ import (
 	"agi-assistant/internal/domain/memory/longterm"
 	"agi-assistant/internal/domain/tool"
 	"agi-assistant/internal/infrastructure/llm"
+	"agi-assistant/internal/infrastructure/persistence/memorytx"
 	"agi-assistant/internal/pkg/logger"
 	"agi-assistant/internal/usercontext"
 	"context"
@@ -158,10 +159,18 @@ func (a *UnifiedAgent) prepare(ctx context.Context, query string, opts ChatOptio
 					continue
 				}
 				emb, _ := a.llm.Embed(content)
-				if added, _ := a.mem.graphMem.Store(userID, content, 0.8, emb); added {
-					embJSON, _ := json.Marshal(emb)
-					pgID := a.repos.ltm.Save(userID, content, 0.8, embJSON)
-					a.mem.graphMem.SyncLastItemPGID(pgID)
+				if _, err := a.commitMemory(ctx, memorytx.CreateCommand{
+					UserID:         userID,
+					Content:        content,
+					Importance:     0.8,
+					Embedding:      emb,
+					Category:       "preference",
+					Tags:           []string{"preference", "src:user"},
+					SlotHint:       "profile",
+					EmitGraphEdges: true,
+				}); err != nil {
+					logger.C(ctx).Warn("preference memory commit failed",
+						"user_id", userID, "key", k, "err", err)
 				}
 			}
 		})

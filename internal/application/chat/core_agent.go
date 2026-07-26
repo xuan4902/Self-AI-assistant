@@ -22,6 +22,7 @@ import (
 	"agi-assistant/internal/infrastructure/persistence/chathistory"
 	docrepo "agi-assistant/internal/infrastructure/persistence/documentrepo"
 	ltmrepo "agi-assistant/internal/infrastructure/persistence/longterm"
+	"agi-assistant/internal/infrastructure/persistence/memorytx"
 	prefrepo "agi-assistant/internal/infrastructure/persistence/preference"
 	"agi-assistant/internal/infrastructure/persistence/ragchunk"
 	"agi-assistant/internal/infrastructure/persistence/snapshot"
@@ -76,6 +77,7 @@ type Deps struct {
 	PrefRepo     prefrepo.Repo
 	SnapRepo     snapshot.Repo
 	LTMRepo      ltmrepo.Repo
+	MemoryTxRepo memorytx.Store
 	RAGChunkRepo ragchunk.Repo
 	DocumentRepo docrepo.Repo
 	Events       eventbus.Publisher

@@ -38,6 +38,7 @@ import (
 	"agi-assistant/internal/infrastructure/persistence/chathistory"
 	"agi-assistant/internal/infrastructure/persistence/documentrepo"
 	"agi-assistant/internal/infrastructure/persistence/longterm"
+	"agi-assistant/internal/infrastructure/persistence/memorytx"
 	"agi-assistant/internal/infrastructure/persistence/preference"
 	"agi-assistant/internal/infrastructure/persistence/ragchunk"
 	"agi-assistant/internal/infrastructure/persistence/skillrepo"
@@ -108,6 +109,7 @@ func main() {
 		PrefRepo:     preference.NewPGRepo(pgDB),
 		SnapRepo:     snapshot.NewPGRepo(pgDB),
 		LTMRepo:      longterm.NewPGRepo(pgDB),
+		MemoryTxRepo: memorytx.New(pgDB),
 		RAGChunkRepo: ragchunk.NewStore(pgDB, milvusClient, esClient),
 		DocumentRepo: documentrepo.NewStore(pgDB, ".data/documents"),
 		Events:       eventbus.NewKafkaPublisher(kafkaWriter, kafkaStatus == "connected"),
