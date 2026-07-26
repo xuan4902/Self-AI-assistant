@@ -3,6 +3,7 @@ package chat
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"agi-assistant/internal/domain/memory/consistency"
 	"agi-assistant/internal/infrastructure/persistence/memorytx"
@@ -34,4 +35,23 @@ func (a *UnifiedAgent) commitMemory(ctx context.Context, cmd memorytx.CreateComm
 		a.mem.ltm.ReplaceCommitted(active)
 	}
 	return record, nil
+}
+
+func (a *UnifiedAgent) consolidateCommitted(ctx context.Context) error {
+	plan := a.mem.ltm.PlanConsolidation(time.Now())
+	if len(plan.Updates) == 0 && len(plan.Deletes) == 0 {
+		return nil
+	}
+	changes, err := a.repos.memoryTx.ApplyConsolidation(ctx, plan)
+	if err != nil {
+		return err
+	}
+	if err := a.mem.ltm.ApplyCommitted(changes); err != nil {
+		active, loadErr := a.repos.memoryTx.LoadActive(ctx)
+		if loadErr != nil {
+			return loadErr
+		}
+		a.mem.ltm.ReplaceCommitted(active)
+	}
+	return nil
 }

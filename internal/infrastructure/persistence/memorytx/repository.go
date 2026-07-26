@@ -11,6 +11,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+	"time"
 
 	"agi-assistant/internal/domain/memory/consistency"
 
@@ -29,6 +31,106 @@ type Store interface {
 	Tombstone(context.Context, DeleteCommand) (consistency.CommittedChangeSet, error)
 	LoadActive(context.Context) ([]consistency.MemoryRecord, error)
 	LoadPage(context.Context, int64, int) ([]consistency.MemoryRecord, error)
+	ApplyConsolidation(context.Context, consistency.ConsolidationPlan) (consistency.CommittedChangeSet, error)
+}
+
+func (r *Repository) ApplyConsolidation(ctx context.Context, plan consistency.ConsolidationPlan) (changes consistency.CommittedChangeSet, err error) {
+	if r.db == nil {
+		return changes, errorsUnavailable()
+	}
+	ids := make([]int64, 0, len(plan.Updates)+len(plan.Deletes))
+	expected := map[int64]int64{}
+	for _, u := range plan.Updates {
+		ids = append(ids, u.Record.ID)
+		expected[u.Record.ID] = u.ExpectedVersion
+	}
+	for _, d := range plan.Deletes {
+		ids = append(ids, d.ID)
+		expected[d.ID] = d.ExpectedVersion
+	}
+	if len(ids) == 0 {
+		return changes, nil
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return changes, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+	rows, err := tx.QueryContext(ctx, `SELECT id, version FROM long_term_memory WHERE id = ANY($1) ORDER BY id FOR UPDATE`, pq.Array(ids))
+	if err != nil {
+		return changes, err
+	}
+	seen := 0
+	for rows.Next() {
+		var id, version int64
+		if err = rows.Scan(&id, &version); err != nil {
+			rows.Close()
+			return changes, err
+		}
+		seen++
+		if expected[id] != version {
+			rows.Close()
+			return changes, ErrVersionConflict
+		}
+	}
+	rows.Close()
+	if seen != len(expected) {
+		return changes, ErrVersionConflict
+	}
+	for _, u := range plan.Updates {
+		rec := u.Record
+		rec.Version = u.ExpectedVersion + 1
+		rec.UpdatedAt = time.Now()
+		rec.ContentHash, err = consistency.ComputeContentHash(rec)
+		if err != nil {
+			return changes, err
+		}
+		emb, _ := json.Marshal(rec.Embedding)
+		res, e := tx.ExecContext(ctx, `UPDATE long_term_memory SET content=$1,importance=$2,embedding=$3,version=$4,updated_at=$5,content_hash=$6 WHERE id=$7 AND version=$8`, rec.Content, rec.Importance, emb, rec.Version, rec.UpdatedAt, rec.ContentHash, rec.ID, u.ExpectedVersion)
+		if e != nil {
+			return changes, e
+		}
+		n, _ := res.RowsAffected()
+		if n != 1 {
+			return changes, ErrVersionConflict
+		}
+		eventIDs, e := insertEvents(ctx, tx, rec, []eventSpec{{consistency.EventUpsertMemoryVector, consistency.TargetMilvus}, {consistency.EventUpsertMemoryGraphNode, consistency.TargetNeo4j}, {consistency.EventUpsertMemoryGraphEdges, consistency.TargetNeo4j}})
+		if e != nil {
+			return changes, e
+		}
+		changes.EventIDs = append(changes.EventIDs, eventIDs...)
+		changes.Upserts = append(changes.Upserts, rec)
+	}
+	for _, d := range plan.Deletes {
+		now := time.Now()
+		rec := consistency.MemoryRecord{ID: d.ID, UserID: d.UserID, Version: d.ExpectedVersion + 1, DeletedAt: &now, UpdatedAt: now}
+		rec.ContentHash, _ = consistency.ComputeContentHash(rec)
+		res, e := tx.ExecContext(ctx, `UPDATE long_term_memory SET deleted_at=$1,superseded=TRUE,superseded_at=$1,version=$2,updated_at=$1,content_hash=$3 WHERE id=$4 AND version=$5`, now, rec.Version, rec.ContentHash, d.ID, d.ExpectedVersion)
+		if e != nil {
+			return changes, e
+		}
+		n, _ := res.RowsAffected()
+		if n != 1 {
+			return changes, ErrVersionConflict
+		}
+		eventIDs, e := insertEvents(ctx, tx, rec, []eventSpec{{consistency.EventDeleteMemoryVector, consistency.TargetMilvus}, {consistency.EventDeleteMemoryGraphEdges, consistency.TargetNeo4j}, {consistency.EventDeleteMemoryGraphNode, consistency.TargetNeo4j}})
+		if e != nil {
+			return changes, e
+		}
+		changes.EventIDs = append(changes.EventIDs, eventIDs...)
+		changes.Deletes = append(changes.Deletes, rec)
+	}
+	if err = tx.Commit(); err != nil {
+		return consistency.CommittedChangeSet{}, err
+	}
+	committed = true
+	return changes, nil
 }
 
 func New(db *sql.DB) *Repository {

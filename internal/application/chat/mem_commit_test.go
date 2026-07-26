@@ -36,6 +36,9 @@ func (f *fakeMemoryStore) LoadActive(context.Context) ([]consistency.MemoryRecor
 func (f *fakeMemoryStore) LoadPage(context.Context, int64, int) ([]consistency.MemoryRecord, error) {
 	return nil, errors.New("not used")
 }
+func (f *fakeMemoryStore) ApplyConsolidation(context.Context, consistency.ConsolidationPlan) (consistency.CommittedChangeSet, error) {
+	return consistency.CommittedChangeSet{}, errors.New("not used")
+}
 
 func TestCommitMemoryFailureDoesNotMutateCache(t *testing.T) {
 	cache := longterm.New()

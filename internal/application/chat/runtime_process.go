@@ -16,7 +16,6 @@
 package chat
 
 import (
-	"agi-assistant/internal/domain/memory/longterm"
 	"agi-assistant/internal/domain/tool"
 	"agi-assistant/internal/infrastructure/llm"
 	"agi-assistant/internal/infrastructure/persistence/memorytx"
@@ -289,13 +288,9 @@ func (a *UnifiedAgent) finalize(ctx context.Context, query string, resp *Respons
 	// 异步触发记忆合并（去重+合并+衰减+过期；有图层时使用图感知合并以保护高中心度节点）
 	a.goSafe("process.consolidate", func() {
 		if a.mem.ltm.NeedConsolidation() {
-			var result longterm.ConsolidationResult
-			if a.mem.graphMem != nil {
-				result = a.mem.graphMem.GraphAwareConsolidate()
-			} else {
-				result = a.mem.ltm.Consolidate()
+			if err := a.consolidateCommitted(context.Background()); err != nil {
+				logger.L().Warn("memory consolidation commit failed", "err", err)
 			}
-			a.syncConsolidationToDB(result)
 		}
 	})
 

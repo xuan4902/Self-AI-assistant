@@ -29,9 +29,7 @@ import (
 	"fmt"
 	"strings"
 
-	"agi-assistant/internal/domain/memory/longterm"
 	"agi-assistant/internal/infrastructure/llm"
-	ltmrepo "agi-assistant/internal/infrastructure/persistence/longterm"
 	"agi-assistant/internal/infrastructure/persistence/memorytx"
 	"agi-assistant/internal/pkg/logger"
 )
@@ -261,27 +259,4 @@ func (a *UnifiedAgent) llmClassifyMemory(content string) (category string, tags 
 		return "general", nil, ""
 	}
 	return result.Category, result.Tags, result.SlotHint
-}
-
-// syncConsolidationToDB 将记忆合并结果同步到 PostgreSQL
-func (a *UnifiedAgent) syncConsolidationToDB(result longterm.ConsolidationResult) {
-	if len(result.DeleteFromDB) > 0 {
-		a.repos.ltm.Delete(result.DeleteFromDB)
-		logger.L().Info("memory consolidation: deleted",
-			"total", result.Deduped+result.Merged+result.Expired,
-			"deduped", result.Deduped, "merged", result.Merged, "expired", result.Expired)
-	}
-	for _, item := range result.UpdateInDB {
-		embJSON, _ := json.Marshal(item.Embedding)
-		a.repos.ltm.Update(item.ID, item.Content, item.Importance, embJSON)
-		logger.L().Info("memory consolidation: updated", "id", item.ID)
-	}
-	if len(result.DecayUpdates) > 0 {
-		updates := make([]ltmrepo.ImportanceUpdate, 0, len(result.DecayUpdates))
-		for _, d := range result.DecayUpdates {
-			updates = append(updates, ltmrepo.ImportanceUpdate{ID: d.ID, Importance: d.Importance})
-		}
-		a.repos.ltm.UpdateImportanceBatch(updates)
-		logger.L().Info("memory decay batch update", "count", len(updates))
-	}
 }

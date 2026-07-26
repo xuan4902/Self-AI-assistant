@@ -74,3 +74,18 @@ func (r *Repository) exec(ctx context.Context, q string, args ...any) error {
 	_, err := r.db.ExecContext(ctx, q, args...)
 	return err
 }
+
+func (r *Repository) EnqueueRepair(ctx context.Context, e consistency.OutboxEvent, key string) (bool, error) {
+	if e.EventID == "" {
+		e.EventID = fmt.Sprintf("repair-%s-%d-%d-%s", e.Target, e.AggregateID, e.AggregateVersion, e.Type)
+	}
+	res, err := r.db.ExecContext(ctx, `INSERT INTO memory_outbox
+		(event_id,aggregate_id,user_id,aggregate_version,event_type,target,payload,repair_dedupe_key)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (repair_dedupe_key) DO NOTHING`,
+		e.EventID, e.AggregateID, e.UserID, e.AggregateVersion, string(e.Type), string(e.Target), e.Payload, key)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}

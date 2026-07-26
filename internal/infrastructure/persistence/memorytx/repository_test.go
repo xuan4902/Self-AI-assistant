@@ -283,6 +283,21 @@ func TestRepositoryLoadPageIncludesTombstonesForReconciliation(t *testing.T) {
 	}
 }
 
+func TestApplyConsolidationRollsBackWhenVersionChanged(t *testing.T) {
+	db, mock, _ := sqlmock.New()
+	defer db.Close()
+	mock.ExpectBegin()
+	mock.ExpectQuery(`SELECT id, version FROM long_term_memory`).WithArgs(sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"id", "version"}).AddRow(1, 3))
+	mock.ExpectRollback()
+	_, err := memorytx.New(db).ApplyConsolidation(context.Background(), consistency.ConsolidationPlan{Deletes: []consistency.MemoryDelete{{ID: 1, UserID: "u1", ExpectedVersion: 2}}})
+	if !errors.Is(err, memorytx.ErrVersionConflict) {
+		t.Fatalf("err=%v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func memoryRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{
 		"id", "user_id", "content", "importance", "embedding",

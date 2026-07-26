@@ -256,6 +256,7 @@ func (m *LongTerm) ApplyCommitted(changes consistency.CommittedChangeSet) error 
 		} else {
 			index[item.ID] = len(m.Items)
 			m.Items = append(m.Items, item)
+			m.storeCount++
 		}
 	}
 	if len(changes.Deletes) > 0 {
@@ -493,19 +494,6 @@ func (m *LongTerm) StoreItem(item Item) {
 		item.LastAccessed = item.CreatedAt
 	}
 	m.Items = append(m.Items, item)
-}
-
-// SyncLastItemPGID 将最后一条记忆的 ID 同步为 PG 自增 ID
-// 用于解决内存 ID 与 PG ID 不一致的问题
-func (m *LongTerm) SyncLastItemPGID(pgID int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.Items) > 0 && pgID > 0 {
-		m.Items[len(m.Items)-1].ID = pgID
-		if pgID >= m.nextID {
-			m.nextID = pgID + 1
-		}
-	}
 }
 
 // NeedConsolidation 检查是否需要触发记忆合并
