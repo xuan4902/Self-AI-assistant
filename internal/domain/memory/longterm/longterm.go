@@ -47,6 +47,12 @@ type Item struct {
 	Superseded   bool      `json:"superseded,omitempty"`
 	SupersededAt time.Time `json:"superseded_at,omitempty"`
 	Supersedes   []int     `json:"supersedes,omitempty"`
+	// Projection metadata comes from PostgreSQL, the sole source of truth.
+	// Legacy restored rows with Version=0 are normalized to version 1.
+	Version     int64      `json:"version,omitempty"`
+	ContentHash string     `json:"content_hash,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at,omitempty"`
+	DeletedAt   *time.Time `json:"deleted_at,omitempty"`
 }
 
 // RecallFilter 控制 RecallByFilter 的语义召回约束（与 promptctx.SlotFilter 同构）
