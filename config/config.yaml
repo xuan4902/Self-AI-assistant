@@ -80,7 +80,7 @@ server:
 
 search:
   api_key: "."               # 请填入你的 Tavily API Key（可选）
-  api_url: "https://tavily.com"
+  api_url: "https://api.tavily.com/search"
 
 # ===== 知识图谱（Neo4j，可选，不可用时跳过图检索）=====
 neo4j:

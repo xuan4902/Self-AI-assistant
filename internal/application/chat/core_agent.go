@@ -27,6 +27,7 @@ import (
 	"agi-assistant/internal/infrastructure/persistence/ragchunk"
 	"agi-assistant/internal/infrastructure/persistence/snapshot"
 	toolimpl "agi-assistant/internal/infrastructure/tool"
+	"agi-assistant/internal/pkg/logger"
 	"context"
 	"fmt"
 	"sync"
@@ -223,6 +224,8 @@ func (a *UnifiedAgent) registerBuiltinTools() {
 			if a.cfg.SearchAPIKey != "" {
 				if result, err := toolimpl.TavilySearch(q, a.cfg.SearchAPIKey, a.cfg.SearchAPIURL); err == nil {
 					return result, nil
+				} else {
+					logger.L().Warn("Tavily search failed, falling back to LLM", "query", q, "err", err)
 				}
 			}
 			return a.llm.Chat(
