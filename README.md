@@ -54,7 +54,7 @@ flowchart TB
 
 ## 技术栈
 
-- Backend: Go 1.24, chi, JWT, PostgreSQL driver, Milvus SDK, Elasticsearch client, Neo4j driver, Kafka client.
+- Backend: Python 3.12+, FastAPI, Pydantic, Uvicorn, psycopg, PyJWT, pymilvus, Elasticsearch, Neo4j and Kafka clients.
 - Frontend: Vue 3, Vite, Pinia.
 - Infra: PostgreSQL, Milvus + etcd + MinIO, Elasticsearch, Kafka KRaft, Neo4j.
 - LLM API: OpenAI-compatible chat endpoint; 默认配置示例使用智谱 API 地址。
@@ -65,7 +65,7 @@ flowchart TB
 
 建议版本：
 
-- Go 1.24+
+- Python 3.12+
 - Node.js 18+
 - Docker Desktop / Docker Engine
 
@@ -114,8 +114,10 @@ docker compose up -d
 ### 4. 启动后端
 
 ```bash
-go mod download
-go run ./cmd/server
+cd python
+python -m pip install -e '.[test]'
+export JWT_SECRET="replace-with-at-least-32-bytes-secret"
+python -m uvicorn agi_saber.app:create_default_app --factory --port 8090
 ```
 
 默认监听：
@@ -151,7 +153,7 @@ http://localhost:5173
 
 ```bash
 # 后端测试
-go test ./...
+cd python && python -m pytest tests -q
 
 # 前端构建
 cd web && npm run build
@@ -326,7 +328,7 @@ Milvus 保存向量索引，Elasticsearch 保存 BM25 索引，Neo4j 保存知�
 
 ## 部署说明
 
-后端 Dockerfile 只打包 Go API。前端需要独立构建并由 nginx 或静态服务器托管：
+后端 Dockerfile 打包 FastAPI 服务。前端需要独立构建并由 nginx 或静态服务器托管：
 
 ```bash
 cd web
@@ -373,7 +375,7 @@ npm run build
 当前可用：
 
 ```bash
-go test ./...
+cd python && python -m pytest tests -q
 ```
 
 前端目前没有独立单元测试脚本，至少应运行：

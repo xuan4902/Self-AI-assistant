@@ -1,4 +1,24 @@
 services:
+  api:
+    profiles: ["app"]
+    build: .
+    ports:
+      - "8090:8090"
+    environment:
+      JWT_SECRET: "${JWT_SECRET}"
+      GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      milvus:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+
   # ===== Milvus 向量数据库 =====
   etcd:
     container_name: milvus-etcd

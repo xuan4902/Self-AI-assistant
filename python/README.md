@@ -1,6 +1,6 @@
-# AGI-saber Python backend (migration in progress)
+# AGI-saber Python backend
 
-This directory contains the first stage of the Go-to-Python backend migration. The current Python service implements configuration loading, health checks, and the existing authentication endpoints. The Go process remains the production backend until the other modules reach feature parity.
+This directory is the production backend for AGI-saber. It implements authentication, chat and SSE, documents, RAG, memory and projections, tools, skills, task graph execution, snapshots, and status APIs. The Vue frontend keeps using the existing `/api/*` contract.
 
 ## Run locally
 
@@ -13,6 +13,6 @@ $env:JWT_SECRET = 'replace-with-at-least-32-bytes-secret'
 python -m uvicorn agi_saber.app:create_default_app --factory --port 8090
 ```
 
-The service reads `../config/config.yaml`. Its current routes are `/healthz`, `/readyz`, `/api/auth/register`, `/api/auth/login`, and `/api/auth/me`.
+The service reads `../config/config.yaml`. Set `AGI_CONFIG` to select another configuration file. Optional Milvus, Elasticsearch, Kafka and Neo4j services degrade independently when unavailable.
 
-Run the tests with `python -m pytest tests -q`. The database integration test is pending until PostgreSQL or Docker is available in the development environment.
+Run the tests with `python -m pytest tests -q`. To run the full container stack, set `JWT_SECRET` and use `docker compose --profile app up -d --build`.

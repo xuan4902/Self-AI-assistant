@@ -113,6 +113,13 @@ def test_missing_credential_field_matches_go_zero_value_validation():
     assert response.json()["code"] == "invalid_input"
 
 
+def test_non_object_auth_body_is_rejected_as_invalid_body():
+    response = client().post("/api/auth/register", json=["alice", "secret-password"])
+
+    assert response.status_code == 400
+    assert response.json()["code"] == "invalid_body"
+
+
 def test_database_unavailable_returns_internal_error_with_request_id():
     class DownUsers(MemoryUsers):
         def create(self, username, password_hash):
