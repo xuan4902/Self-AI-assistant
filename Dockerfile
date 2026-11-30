@@ -9,11 +9,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY python/pyproject.toml /app/python/pyproject.toml
-COPY python/agi_saber /app/python/agi_saber
+COPY python/app /app/python/app
 RUN python -m pip install --no-cache-dir "/app/python[infra]"
 
 COPY config /app/config
 
 EXPOSE 8090
 
-CMD ["python", "-m", "uvicorn", "agi_saber.app:create_default_app", "--factory", "--app-dir", "/app/python", "--host", "0.0.0.0", "--port", "8090"]
+CMD ["python", "-m", "uvicorn", "app.main:create_default_app", "--factory", "--app-dir", "/app/python", "--host", "0.0.0.0", "--port", "8090"]

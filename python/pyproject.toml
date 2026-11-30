@@ -31,7 +31,7 @@ infra = [
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["agi_saber*"]
+include = ["app*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["app/tests"]

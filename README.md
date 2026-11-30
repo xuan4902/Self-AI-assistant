@@ -117,7 +117,7 @@ docker compose up -d
 cd python
 python -m pip install -e '.[test]'
 export JWT_SECRET="replace-with-at-least-32-bytes-secret"
-python -m uvicorn agi_saber.app:create_default_app --factory --port 8090
+python -m uvicorn app.main:create_default_app --factory --port 8090
 ```
 
 默认监听：
@@ -153,7 +153,7 @@ http://localhost:5173
 
 ```bash
 # 后端测试
-cd python && python -m pytest tests -q
+cd python && python -m pytest app/tests -q
 
 # 前端构建
 cd web && npm run build
@@ -375,7 +375,7 @@ npm run build
 当前可用：
 
 ```bash
-cd python && python -m pytest tests -q
+cd python && python -m pytest app/tests -q
 ```
 
 前端目前没有独立单元测试脚本，至少应运行：
