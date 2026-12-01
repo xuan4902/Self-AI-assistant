@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e . "testcontainers[postgres]>=4,<5"
+      - run: pip install -e ".[test]" "testcontainers[postgres]>=4,<5"
       - run: RUN_INTEGRATION=1 python -m pytest -q app/tests/test_integration_postgres.py
 
   frontend:

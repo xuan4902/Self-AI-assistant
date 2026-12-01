@@ -326,7 +326,7 @@ Kafka 已从 Compose、配置和能力清单中移除：应用没有消费者，
 | 前端      | Vite 8 生产构建通过；Playwright Chromium：**2 passed**，覆盖表单校验和 SSE 渲染 |
 | 配置校验    | 端口、JWT 长度、分块重叠、重试 / 超时、熔断阈值非法时启动失败                |
 
-`.github/workflows/ci.yml` 已定义 backend（ruff + 全量 mypy + pytest 覆盖率门槛 + pip-audit）、integration（testcontainers PostgreSQL）、frontend（npm audit + build + Playwright）、docker（镜像构建）四个 job；这些命令在本地逐项跑过，但 **GitHub Actions 本身尚未实际触发**，不能宣称“云端 CI 已绿”。
+`.github/workflows/ci.yml` 已定义 backend（ruff + 全量 mypy + pytest 覆盖率门槛 + pip-audit）、integration（testcontainers PostgreSQL）、frontend（npm audit + build + Playwright）、docker（镜像构建）四个 job；这些命令在本地逐项跑过，GitHub Actions 也已随 `codex/python-migration` 分支推送实际触发，最终结果以远程 Actions 记录为准。
 
 代码规模：约 6.3k 行 Python 源码、1.5k 行测试、51 个后端源文件、34 个测试文件。
 
