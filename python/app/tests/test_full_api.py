@@ -108,3 +108,27 @@ def test_all_business_routes_require_auth(tmp_path):
         response = getattr(client, method)(path)
         assert response.status_code == 401
         assert response.json()["code"] == "missing_token"
+
+
+def test_documents_are_not_visible_to_other_users(tmp_path):
+    client, alice_headers = api(tmp_path)
+    bob = client.post("/api/auth/register", json={"username": "bob", "password": "secret-password"}).json()
+    bob_headers = {"Authorization": "Bearer " + bob["token"]}
+    created = client.post("/api/documents", headers=alice_headers, json={
+        "title": "私有文档", "content_md": "内部 FastAPI 方案", "ingest_to_rag": True,
+    }).json()
+    document_id = created["document"]["id"]
+
+    assert client.get("/api/documents", headers=bob_headers).json()["documents"] == []
+    assert client.get(f"/api/documents/{document_id}", headers=bob_headers).status_code == 404
+    assert client.post("/api/chat", headers=bob_headers, json={"message": "FastAPI 方案", "use_rag": True}).json()["search_results"] == []
+    assert client.get("/api/status", headers=bob_headers).json()["rag_chunks"] == []
+    bob_upload = client.post("/api/upload", headers=bob_headers, json={"content": "乙方专属文档"}).json()
+    assert all("内部 FastAPI 方案" not in chunk["content"] for chunk in bob_upload["chunks"])
+
+    bob_document = client.post("/api/documents", headers=bob_headers, json={
+        "title": "乙方文档", "content_md": "乙方内容",
+    }).json()["document"]["id"]
+    foreign_version = created["version"]["id"]
+    assert client.post(f"/api/documents/{bob_document}/ingest", headers=bob_headers,
+                       json={"version_id": foreign_version}).status_code == 400

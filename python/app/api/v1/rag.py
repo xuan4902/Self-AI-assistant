@@ -1,4 +1,4 @@
-"""Version 1 HTTP routes."""
+"""RAG 与文档接口：上传、删除、版本读取和知识库摄取。"""
 
 from __future__ import annotations
 
@@ -7,19 +7,22 @@ from fastapi.responses import PlainTextResponse
 from app.core.dependencies import current_user, parse_body
 from app.core.security import TokenIssuer
 from app.core.container import BackendServices
-from app.utils.file_parser import parse_upload as _parse_upload
+from app.utils.file_parser import parse_pages as _parse_pages
 from app.schemas.rag import DeleteDocumentRequest, IngestDocumentRequest
 
 
 def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices) -> None:
+    """注册文件上传、RAG 分块和文档版本接口。"""
     user = lambda request: current_user(request, issuer)
     body = parse_body
 
     @app.post("/api/upload")
     async def upload(request: Request):
-        user(request)
+        """解析上传内容并写入 RAG 索引。"""
+        user_id, _ = user(request)
         content_type = request.headers.get("content-type", "")
         filename, parser, pages, needs_ocr = "upload.txt", "text", 0, False
+        page_offsets: list[int] = []
         if content_type.lower().startswith("multipart/form-data"):
             form = await request.form()
             uploaded = form.get("file")
@@ -27,7 +30,7 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
                 return PlainTextResponse("file is required", status_code=400)
             filename = getattr(uploaded, "filename", "upload.txt") or "upload.txt"
             raw = await uploaded.read()
-            text, parser, pages, needs_ocr = _parse_upload(filename, raw)
+            text, parser, pages, needs_ocr, page_offsets = _parse_pages(filename, raw)
         else:
             data = await body(request)
             text = str(data.get("content", ""))
@@ -38,50 +41,69 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
                     "text_chars": len(text), "needs_ocr": True, "chunk_count": 0, "parent_count": 0,
                     "indexed_count": 0, "doc_hash": "", "chunks": None,
                     "message": "PDF 文本抽取结果过少，可能是扫描件，需要 OCR 后再入库"}
-        result = services.rag.ingest(text)
+        result = services.rag.ingest(text, {"user_id": user_id, "page_offsets": page_offsets})
         value = result.to_dict()
         value.update({"filename": filename, "content_type": content_type or "text/plain", "parser": parser,
-                      "pages": pages, "text_chars": len(text), "needs_ocr": False, "chunks": services.rag.chunks()})
+                      "pages": pages, "text_chars": len(text), "needs_ocr": False, "chunks": services.rag.chunks(user_id)})
         return value
 
     @app.post("/api/docs/delete")
     async def delete_doc(request: Request):
-        user(request)
+        """按文档摘要删除全部 RAG 分块。"""
+        user_id, _ = user(request)
         data = await body(request)
         doc_hash = DeleteDocumentRequest(doc_hash=str(data.get("doc_hash", ""))).doc_hash
         if not doc_hash:
             return PlainTextResponse("doc_hash is required", status_code=400)
-        services.rag.delete(doc_hash)
+        try:
+            services.rag.delete(doc_hash, user_id=user_id)
+        except PermissionError:
+            return PlainTextResponse("document not found", status_code=404)
         return {"ok": True, "doc_hash": doc_hash}
 
     @app.get("/api/documents")
     async def list_documents(request: Request):
-        user(request)
-        return {"documents": services.documents.list()}
+        """列出文档库中的全部文档。"""
+        user_id, _ = user(request)
+        return {"documents": [item for item in services.documents.list() if item.get("created_by") == user_id]}
 
     @app.post("/api/documents")
     async def create_document(request: Request):
-        user(request)
+        """创建文档或追加新版本。"""
+        user_id, _ = user(request)
         try:
-            return services.documents.write(await body(request))
+            data = await body(request)
+            if data.get("document_id"):
+                existing, _ = services.documents.get(str(data["document_id"]))
+                if existing.get("created_by") != user_id:
+                    return PlainTextResponse("document not found", status_code=404)
+            data["created_by"] = user_id
+            return services.documents.write(data)
         except (ValueError, KeyError) as error:
             return PlainTextResponse(str(error), status_code=400)
 
     @app.get("/api/documents/{document_id}")
     async def get_document(document_id: str, request: Request):
-        user(request)
+        """读取文档及其当前版本。"""
+        user_id, _ = user(request)
         try:
             document, version = services.documents.get(document_id)
+            if document.get("created_by") != user_id:
+                return PlainTextResponse("document not found", status_code=404)
             return {"document": document, "version": version}
         except KeyError as error:
             return PlainTextResponse(str(error), status_code=404)
 
     @app.post("/api/documents/{document_id}/ingest")
     async def ingest_document(document_id: str, request: Request):
-        user(request)
+        """把指定文档版本写入 RAG 索引。"""
+        user_id, _ = user(request)
         try:
+            document, _ = services.documents.get(document_id)
+            if document.get("created_by") != user_id:
+                return PlainTextResponse("document not found", status_code=404)
             data = await body(request)
             payload = IngestDocumentRequest(version_id=str(data.get("version_id", "")))
             return services.documents.ingest(document_id, payload.version_id).to_dict()
-        except (KeyError, RuntimeError) as error:
+        except (KeyError, RuntimeError, ValueError) as error:
             return PlainTextResponse(str(error), status_code=400)

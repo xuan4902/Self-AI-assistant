@@ -1,4 +1,4 @@
-"""PostgreSQL source-of-truth adapter using the existing Go schema."""
+"""PostgreSQL 数据仓储：沿用现有表结构保存业务事实数据。"""
 
 from __future__ import annotations
 
@@ -14,15 +14,20 @@ from app.crud.users import build_conninfo
 
 
 def _id(prefix: str) -> str:
+    """生成带业务前缀的随机标识。"""
     return f"{prefix}_{secrets.token_hex(8)}"
 
 
 class PostgresStore:
+    """集中读写文档、RAG、记忆、投影事件和 Skill 数据。"""
+
     def __init__(self, conninfo: str) -> None:
+        """保存 PostgreSQL 连接信息。"""
         self.conninfo = conninfo
 
     @classmethod
     def connect(cls, settings: dict) -> "PostgresStore | None":
+        """探测数据库连接，成功后初始化所需表。"""
         conninfo = build_conninfo(settings)
         try:
             with psycopg.connect(conninfo, connect_timeout=2) as connection:
@@ -34,9 +39,11 @@ class PostgresStore:
         return store
 
     def connection(self):
+        """创建按字典返回查询结果的数据库连接。"""
         return psycopg.connect(self.conninfo, row_factory=dict_row)
 
     def bootstrap(self) -> None:
+        """创建运行所需的数据表和约束。"""
         statements = [
             """CREATE TABLE IF NOT EXISTS users (
                 id SERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
@@ -60,11 +67,20 @@ class PostgresStore:
                 version BIGINT NOT NULL DEFAULT 1, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 deleted_at TIMESTAMPTZ, content_hash TEXT NOT NULL DEFAULT '',
                 embedding_model TEXT NOT NULL DEFAULT '', embedding_revision TEXT NOT NULL DEFAULT '')""",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'legacy'",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS confidence FLOAT NOT NULL DEFAULT 0.6",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS source_trust TEXT NOT NULL DEFAULT 'user'",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS valid_until TIMESTAMPTZ",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS last_confirmed TIMESTAMPTZ",
+            "ALTER TABLE long_term_memory ADD COLUMN IF NOT EXISTS conflict_group TEXT NOT NULL DEFAULT ''",
             """CREATE TABLE IF NOT EXISTS rag_chunks (
                 id BIGSERIAL PRIMARY KEY, doc_hash TEXT NOT NULL, chunk_idx INT NOT NULL,
                 content TEXT NOT NULL, embedding JSONB, created_at TIMESTAMP DEFAULT NOW(),
                 parent_content TEXT, document_id TEXT, version_id TEXT, section TEXT,
                 UNIQUE(doc_hash, chunk_idx))""",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS page INT NOT NULL DEFAULT 1",
+            "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS start_offset INT NOT NULL DEFAULT 0",
             """CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, doc_type TEXT NOT NULL, source TEXT NOT NULL,
                 status TEXT NOT NULL, created_by TEXT NOT NULL, created_at TIMESTAMP DEFAULT NOW(),
@@ -73,6 +89,9 @@ class PostgresStore:
                 id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
                 version INT NOT NULL, content_md TEXT NOT NULL, summary TEXT, metadata JSONB,
                 created_at TIMESTAMP DEFAULT NOW(), UNIQUE(document_id, version))""",
+            """UPDATE rag_chunks AS chunk SET user_id=doc.created_by
+                FROM documents AS doc WHERE chunk.document_id=doc.id AND chunk.user_id=''
+                AND doc.created_by ~ '^[0-9]+$'""",
             """CREATE TABLE IF NOT EXISTS installed_skills (
                 user_id TEXT NOT NULL, skill_id TEXT NOT NULL, name TEXT NOT NULL,
                 description TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT 'office',
@@ -97,42 +116,63 @@ class PostgresStore:
             for statement in statements:
                 connection.execute(statement)
 
-    # RAG
+    # RAG 分块
     def load_rag_chunks(self) -> list[dict]:
+        """按写入顺序加载全部 RAG 分块。"""
         with self.connection() as connection:
             return list(connection.execute(
                 "SELECT doc_hash, chunk_idx, content, COALESCE(parent_content, '') parent_content, "
                 "COALESCE(document_id, '') document_id, COALESCE(version_id, '') version_id, "
-                "COALESCE(section, '') section FROM rag_chunks ORDER BY id"
+                "COALESCE(section, '') section, COALESCE(user_id, '') user_id, "
+                "COALESCE(page, 1) page, COALESCE(start_offset, 0) start_offset FROM rag_chunks ORDER BY id"
             ).fetchall())
 
     def replace_rag_document(self, doc_hash: str, rows: list[dict]) -> None:
+        """在同一事务中替换指定文档的全部分块。"""
         with self.connection() as connection:
             connection.execute("DELETE FROM rag_chunks WHERE doc_hash = %s", (doc_hash,))
             for row in rows:
                 connection.execute(
-                    "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, parent_content, document_id, version_id, section) "
-                    "VALUES (%s,%s,%s,NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''))",
+                    "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, parent_content, document_id, version_id, section, user_id, page, start_offset) "
+                    "VALUES (%s,%s,%s,NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),%s,%s,%s)",
                     (doc_hash, row["chunk_idx"], row["content"], row["parent_content"],
-                     row["document_id"], row["version_id"], row["section"]),
+                     row["document_id"], row["version_id"], row["section"], row.get("user_id", ""),
+                     row.get("page", 1), row.get("start_offset", 0)),
                 )
 
     def delete_rag_document(self, doc_hash: str) -> None:
+        """删除指定文档摘要对应的分块。"""
         with self.connection() as connection:
             connection.execute("DELETE FROM rag_chunks WHERE doc_hash = %s", (doc_hash,))
 
-    # Memory
+    # 用户记忆与投影事件
     def load_memories(self) -> list[dict]:
+        """加载长期记忆及其治理状态。"""
         with self.connection() as connection:
             rows = connection.execute(
                 "SELECT id,user_id,content,importance,COALESCE(embedding,'[]'::jsonb) embedding,created_at,last_accessed,"
                 "category,tags,COALESCE(slot_hint,'') slot_hint,quarantined,COALESCE(quarantine_reason,'') quarantine_reason,"
-                "superseded,superseded_at,supersedes,version,updated_at,deleted_at,content_hash,embedding_model,embedding_revision "
+                "superseded,superseded_at,supersedes,version,updated_at,deleted_at,content_hash,embedding_model,embedding_revision,source,"
+                "confidence,source_trust,valid_until,last_confirmed,conflict_group "
                 "FROM long_term_memory ORDER BY id"
             ).fetchall()
         return [_json_ready(dict(row)) for row in rows]
 
+    def load_memories_by_ids(self, user_id: str, ids: list[int]) -> list[dict]:
+        """按用户和候选标识读取记忆当前状态，避免使用过期投影。"""
+        if not ids:
+            return []
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT id,user_id,content,importance,category,tags,slot_hint,quarantined,"
+                "superseded,deleted_at,source,version,confidence,source_trust,valid_until,last_confirmed,conflict_group,updated_at "
+                "FROM long_term_memory WHERE user_id=%s AND id=ANY(%s)",
+                (str(user_id), ids),
+            ).fetchall()
+        return [_json_ready(dict(row)) for row in rows]
+
     def load_preferences(self) -> dict[str, dict[str, str]]:
+        """按用户汇总已保存的偏好。"""
         result: dict[str, dict[str, str]] = {}
         with self.connection() as connection:
             for row in connection.execute("SELECT user_id,key,value FROM user_preferences"):
@@ -140,10 +180,12 @@ class PostgresStore:
         return result
 
     def save_chat(self, user_id: str, role: str, content: str) -> None:
+        """追加一条用户或助手消息。"""
         with self.connection() as connection:
             connection.execute("INSERT INTO chat_history (user_id,role,content) VALUES (%s,%s,%s)", (user_id, role, content))
 
     def save_preference(self, user_id: str, key: str, value: str) -> None:
+        """新增或更新用户偏好。"""
         with self.connection() as connection:
             connection.execute(
                 "INSERT INTO user_preferences (user_id,key,value) VALUES (%s,%s,%s) "
@@ -152,14 +194,18 @@ class PostgresStore:
             )
 
     def create_memory(self, item: dict) -> int:
+        """保存长期记忆，并为派生索引写入 outbox 事件。"""
         with self.connection() as connection:
             row = connection.execute(
                 "INSERT INTO long_term_memory (user_id,content,importance,embedding,category,tags,slot_hint,"
-                "supersedes,content_hash,embedding_model,embedding_revision) "
-                "VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "supersedes,content_hash,embedding_model,embedding_revision,source,confidence,source_trust,"
+                "valid_until,last_confirmed,conflict_group) "
+                "VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULLIF(%s,'')::timestamptz,NULLIF(%s,'')::timestamptz,NULLIF(%s,'')) RETURNING id",
                 (item["user_id"], item["content"], item["importance"], json.dumps(item["embedding"]),
                  item["category"], item["tags"], item["slot_hint"] or None, item["supersedes"],
-                 item["content_hash"], item["embedding_model"], item["embedding_revision"]),
+                 item["content_hash"], item["embedding_model"], item["embedding_revision"], item.get("source", "manual"),
+                 item.get("confidence", 0.6), item.get("source_trust", "user"), item.get("valid_until", ""),
+                 item.get("last_confirmed", ""), item.get("conflict_group", "")),
             ).fetchone()
             memory_id = int(row["id"])
             if item["supersedes"]:
@@ -177,6 +223,7 @@ class PostgresStore:
             return memory_id
 
     def set_memory_quarantine(self, user_id: str, memory_id: int, quarantined: bool, reason: str) -> None:
+        """更新指定用户记忆的隔离状态。"""
         with self.connection() as connection:
             connection.execute(
                 "UPDATE long_term_memory SET quarantined=%s,quarantine_reason=NULLIF(%s,''),updated_at=NOW() "
@@ -185,6 +232,7 @@ class PostgresStore:
             )
 
     def claim_outbox(self, target: str, batch_size: int, worker_id: str) -> list[dict]:
+        """加锁领取一批待投影或超时的 outbox 事件。"""
         with self.connection() as connection:
             rows = connection.execute(
                 "SELECT id,target,payload,attempts FROM memory_outbox "
@@ -201,6 +249,7 @@ class PostgresStore:
         return [_json_ready(dict(row)) for row in rows]
 
     def mark_outbox_processed(self, event_id: int) -> None:
+        """把投影事件标记为已处理。"""
         with self.connection() as connection:
             connection.execute(
                 "UPDATE memory_outbox SET status='processed',processed_at=NOW(),locked_by=NULL,locked_at=NULL WHERE id=%s",
@@ -208,6 +257,7 @@ class PostgresStore:
             )
 
     def fail_outbox(self, event_id: int, error: str, max_attempts: int) -> None:
+        """记录投影失败，并按重试次数安排退避或终止。"""
         with self.connection() as connection:
             connection.execute(
                 "UPDATE memory_outbox SET attempts=attempts+1,last_error=%s,"
@@ -217,8 +267,65 @@ class PostgresStore:
                 (error, max_attempts, event_id),
             )
 
-    # Skills
+    def update_memory(self, item: dict, event_type: str = "memory.updated") -> None:
+        """写回治理字段，并在同一事务中追加投影事件。"""
+        with self.connection() as connection:
+            connection.execute(
+                "UPDATE long_term_memory SET importance=%s,confidence=%s,superseded=%s,superseded_at=%s,"
+                "deleted_at=%s,updated_at=NOW(),last_confirmed=NULLIF(%s,'')::timestamptz,"
+                "valid_until=NULLIF(%s,'')::timestamptz,conflict_group=%s WHERE id=%s AND user_id=%s",
+                (item["importance"], item.get("confidence", 0.6), item.get("superseded", False),
+                 item.get("superseded_at"), item.get("deleted_at"), item.get("last_confirmed", ""),
+                 item.get("valid_until", ""), item.get("conflict_group", ""), int(item["id"]), item["user_id"]),
+            )
+            if event_type in {"memory.deleted", "memory.upserted"}:
+                for target in ("milvus", "neo4j"):
+                    connection.execute(
+                        "INSERT INTO memory_outbox (event_id,aggregate_id,user_id,aggregate_version,event_type,target,payload) "
+                        "VALUES (%s,%s,%s,1,%s,%s,%s::jsonb)",
+                        (uuid4(), int(item["id"]), item["user_id"], event_type, target,
+                         json.dumps(item, ensure_ascii=False, default=str)),
+                    )
+
+    def outbox_stats(self) -> dict:
+        """统计投影队列积压、死信和最老事件滞后时间。"""
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT status,target,COUNT(*) AS count FROM memory_outbox GROUP BY status,target"
+            ).fetchall()
+            oldest = connection.execute(
+                "SELECT MIN(created_at) AS oldest FROM memory_outbox WHERE status='pending'"
+            ).fetchone()
+        counts = [{"status": row["status"], "target": row["target"], "count": int(row["count"])} for row in rows]
+        dead = sum(row["count"] for row in counts if row["status"] == "dead")
+        pending = sum(row["count"] for row in counts if row["status"] == "pending")
+        lag_seconds = None
+        if oldest and oldest["oldest"]:
+            lag_seconds = max(0, int((datetime.now(timezone.utc) - oldest["oldest"].astimezone(timezone.utc)).total_seconds()))
+        return {"pending": pending, "dead": dead, "counts": counts, "oldest_pending_lag_seconds": lag_seconds}
+
+    def list_dead_outbox(self, limit: int = 50) -> list[dict]:
+        """列出死信事件，供修复接口展示。"""
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT id,target,aggregate_id,attempts,last_error,created_at FROM memory_outbox "
+                "WHERE status='dead' ORDER BY id DESC LIMIT %s", (int(limit),),
+            ).fetchall()
+        return [_json_ready(dict(row)) for row in rows]
+
+    def requeue_dead_outbox(self, limit: int = 50) -> int:
+        """把死信事件重置为待处理，允许人工修复后重新投影。"""
+        with self.connection() as connection:
+            cursor = connection.execute(
+                "UPDATE memory_outbox SET status='pending',attempts=0,available_at=NOW(),locked_at=NULL,locked_by=NULL "
+                "WHERE id IN (SELECT id FROM memory_outbox WHERE status='dead' ORDER BY id LIMIT %s)",
+                (int(limit),),
+            )
+            return int(cursor.rowcount or 0)
+
+    # 用户 Skill
     def list_skills(self, user_id: str) -> list[dict]:
+        """列出指定用户安装的 Skill。"""
         with self.connection() as connection:
             rows = connection.execute(
                 "SELECT skill_id,name,description,category,source,COALESCE(source_url,'') source_url,invocation,"
@@ -228,6 +335,7 @@ class PostgresStore:
         return [_json_ready(dict(row)) for row in rows]
 
     def install_skill(self, user_id: str, skill: dict) -> None:
+        """幂等写入用户 Skill。"""
         with self.connection() as connection:
             connection.execute(
                 "INSERT INTO installed_skills (user_id,skill_id,name,description,category,source,source_url,invocation,endpoint,prompt_template,params,enabled) "
@@ -239,17 +347,20 @@ class PostgresStore:
             )
 
     def toggle_skill(self, user_id: str, skill_id: str, enabled: bool) -> bool:
+        """切换用户 Skill 的启用状态。"""
         with self.connection() as connection:
             cursor = connection.execute("UPDATE installed_skills SET enabled=%s WHERE user_id=%s AND skill_id=%s", (enabled, user_id, skill_id))
             return cursor.rowcount > 0
 
     def uninstall_skill(self, user_id: str, skill_id: str) -> bool:
+        """删除用户安装的 Skill。"""
         with self.connection() as connection:
             cursor = connection.execute("DELETE FROM installed_skills WHERE user_id=%s AND skill_id=%s", (user_id, skill_id))
             return cursor.rowcount > 0
 
-    # Documents
+    # 版本化文档
     def write_document(self, request: dict) -> dict:
+        """创建文档或追加版本，并返回当前版本。"""
         title, content = str(request.get("title", "")).strip(), str(request.get("content_md", "")).strip()
         if not title or not content:
             raise ValueError("title and content_md are required")
@@ -280,11 +391,13 @@ class PostgresStore:
         return {"document": document, "version": version, "created": created}
 
     def list_documents(self) -> list[dict]:
+        """列出未删除文档及其最新版本号。"""
         with self.connection() as connection:
             rows = connection.execute(_DOCUMENT_SELECT + " WHERE d.status <> 'deleted' ORDER BY d.updated_at DESC").fetchall()
         return [_json_ready(dict(row)) for row in rows]
 
     def get_document(self, document_id: str) -> tuple[dict, dict]:
+        """读取文档元数据和最新版本。"""
         with self.connection() as connection:
             row = connection.execute(_DOCUMENT_SELECT + " WHERE d.id=%s", (document_id,)).fetchone()
             if row is None:
@@ -296,6 +409,7 @@ class PostgresStore:
         return _json_ready(dict(row)), _json_ready(dict(version))
 
     def get_document_version(self, version_id: str) -> dict:
+        """按版本标识读取文档内容。"""
         with self.connection() as connection:
             row = connection.execute(
                 "SELECT id,document_id,version,content_md,COALESCE(summary,'') summary,COALESCE(metadata,'{}'::jsonb) metadata,created_at "
@@ -314,6 +428,7 @@ _DOCUMENT_SELECT = """SELECT d.id,d.title,d.doc_type,d.source,d.status,d.created
 
 
 def _json_ready(value):
+    """把数据库值转换为可 JSON 序列化的结构。"""
     if isinstance(value, dict):
         return {key: _json_ready(item) for key, item in value.items()}
     if isinstance(value, list):

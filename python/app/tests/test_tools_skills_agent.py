@@ -30,7 +30,7 @@ def test_skill_install_toggle_and_tool_exposure():
 
 def test_agent_routes_rag_and_streams_contract_events():
     rag = RAGEngine(chunk_size=40, chunk_overlap=4, top_k=2)
-    rag.ingest("FastAPI 是 Python 的 Web 框架。")
+    rag.ingest("FastAPI 是 Python 的 Web 框架。", {"user_id": "1"})
     agent = Agent(rag=rag, memory=MemoryService(), tools=ToolRegistry())
 
     response = asyncio.run(agent.process("1", "FastAPI 是什么", use_rag=True))

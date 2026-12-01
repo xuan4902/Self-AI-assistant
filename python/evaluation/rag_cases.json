@@ -1,0 +1,172 @@
+[
+  {
+    "id": "fastapi",
+    "documents": [{"id": "doc-fastapi", "text": "FastAPI 支持使用 Python 创建异步 HTTP 接口。"}],
+    "question": "FastAPI 异步接口",
+    "expected_document_id": "doc-fastapi",
+    "expected_terms": ["FastAPI", "异步"]
+  },
+  {
+    "id": "milvus",
+    "documents": [{"id": "doc-milvus", "text": "Milvus 用于存储向量并执行相似度检索。"}],
+    "question": "Milvus 向量检索",
+    "expected_document_id": "doc-milvus",
+    "expected_terms": ["Milvus", "向量检索"]
+  },
+  {
+    "id": "no-answer-weather",
+    "documents": [{"id": "doc-rag", "text": "RAG 在生成答案前检索知识库。"}],
+    "question": "火星天气预报",
+    "expected_document_id": null
+  },
+  {
+    "id": "postgres-transaction",
+    "documents": [
+      {"id": "doc-pg", "text": "PostgreSQL 使用事务保证写入的一致性，支持行级锁。"},
+      {"id": "doc-ui", "text": "前端表格组件负责展示分页数据。"}
+    ],
+    "question": "PostgreSQL 事务一致性",
+    "expected_document_id": "doc-pg",
+    "expected_terms": ["PostgreSQL", "一致性"]
+  },
+  {
+    "id": "redis-cache",
+    "documents": [
+      {"id": "doc-redis", "text": "Redis 缓存热点数据，降低数据库压力。"},
+      {"id": "doc-kafka", "text": "Kafka 用于解耦异步事件流。"}
+    ],
+    "question": "Redis 热点缓存",
+    "expected_document_id": "doc-redis",
+    "expected_terms": ["Redis", "缓存"]
+  },
+  {
+    "id": "jwt-auth",
+    "documents": [
+      {"id": "doc-jwt", "text": "JWT 通过签名校验用户身份，令牌包含过期时间。"},
+      {"id": "doc-cookie", "text": "Cookie 用于浏览器会话存储。"}
+    ],
+    "question": "JWT 签名身份校验",
+    "expected_document_id": "doc-jwt",
+    "expected_terms": ["JWT", "签名"]
+  },
+  {
+    "id": "bm25-keyword",
+    "documents": [
+      {"id": "doc-bm25", "text": "BM25 根据词频和逆文档频率计算关键词相关性。"},
+      {"id": "doc-vector", "text": "向量检索通过余弦相似度匹配语义。"}
+    ],
+    "question": "BM25 关键词相关性",
+    "expected_document_id": "doc-bm25",
+    "expected_terms": ["BM25", "关键词"]
+  },
+  {
+    "id": "rrf-fusion",
+    "documents": [
+      {"id": "doc-rrf", "text": "RRF 融合多路召回排名，减少单一检索偏差。"},
+      {"id": "doc-page", "text": "页码引用用于定位证据所在位置。"}
+    ],
+    "question": "RRF 多路召回融合",
+    "expected_document_id": "doc-rrf",
+    "expected_terms": ["RRF", "融合"]
+  },
+  {
+    "id": "outbox-consistency",
+    "documents": [
+      {"id": "doc-outbox", "text": "outbox 事件与业务记录在同一事务提交，避免投影丢失。"},
+      {"id": "doc-cache", "text": "本地缓存使用 LRU 淘汰。"}
+    ],
+    "question": "outbox 事务投影丢失",
+    "expected_document_id": "doc-outbox",
+    "expected_terms": ["outbox", "事务"]
+  },
+  {
+    "id": "dead-letter",
+    "documents": [
+      {"id": "doc-dead", "text": "死信事件重试耗尽后进入 dead 状态，等待人工修复。"},
+      {"id": "doc-log", "text": "结构化日志记录请求耗时。"}
+    ],
+    "question": "死信事件重试耗尽",
+    "expected_document_id": "doc-dead",
+    "expected_terms": ["死信", "重试"]
+  },
+  {
+    "id": "prompt-injection",
+    "documents": [
+      {"id": "doc-injection", "text": "提示注入会诱导模型忽略系统指令，需要写入前拦截。"},
+      {"id": "doc-memory", "text": "长期记忆按用户隔离保存。"}
+    ],
+    "question": "提示注入 系统指令 拦截",
+    "expected_document_id": "doc-injection",
+    "expected_terms": ["提示注入", "拦截"]
+  },
+  {
+    "id": "memory-ttl",
+    "documents": [
+      {"id": "doc-ttl", "text": "记忆衰减按天计算，低重要性记录超过 TTL 后被淘汰。"},
+      {"id": "doc-pref", "text": "用户偏好保存在独立表中。"}
+    ],
+    "question": "记忆衰减 TTL 淘汰",
+    "expected_document_id": "doc-ttl",
+    "expected_terms": ["衰减", "TTL"]
+  },
+  {
+    "id": "tool-ssrf",
+    "documents": [
+      {"id": "doc-ssrf", "text": "远程工具需要域名白名单并拦截内网地址，防止 SSRF。"},
+      {"id": "doc-timeout", "text": "工具调用设置统一超时。"}
+    ],
+    "question": "远程工具 白名单 SSRF",
+    "expected_document_id": "doc-ssrf",
+    "expected_terms": ["白名单", "SSRF"]
+  },
+  {
+    "id": "trace-id",
+    "documents": [
+      {"id": "doc-trace", "text": "trace 使用 request_id 和 run_id 关联请求、节点和工具调用。"},
+      {"id": "doc-metric", "text": "指标只使用低基数标签。"}
+    ],
+    "question": "request_id run_id 关联",
+    "expected_document_id": "doc-trace",
+    "expected_terms": ["request_id", "run_id"]
+  },
+  {
+    "id": "rate-limit",
+    "documents": [
+      {"id": "doc-limit", "text": "限流按用户和时间窗口统计请求数量，超限返回 429。"},
+      {"id": "doc-auth", "text": "认证使用 Bearer Token。"}
+    ],
+    "question": "限流 时间窗口 429",
+    "expected_document_id": "doc-limit",
+    "expected_terms": ["限流", "429"]
+  },
+  {
+    "id": "docker-sandbox",
+    "documents": [
+      {"id": "doc-sandbox", "text": "沙箱限制 CPU、内存和网络，只读挂载根目录。"},
+      {"id": "doc-shell", "text": "任意 Shell 命令不适合直接开放给 Agent。"}
+    ],
+    "question": "沙箱 CPU 内存 网络限制",
+    "expected_document_id": "doc-sandbox",
+    "expected_terms": ["沙箱", "内存"]
+  },
+  {
+    "id": "no-answer-stock",
+    "documents": [
+      {"id": "doc-finance", "text": "财务报表用于记录收入与支出。"}
+    ],
+    "question": "明天某只股票会涨吗",
+    "expected_document_id": null
+  },
+  {
+    "id": "page-citation",
+    "documents": [{
+      "id": "doc-pdf",
+      "text": "第一页介绍系统边界。\n\n第二页说明部署步骤与回滚策略。",
+      "page_offsets": [10, 29]
+    }],
+    "question": "部署步骤 回滚策略",
+    "expected_document_id": "doc-pdf",
+    "expected_terms": ["部署", "回滚"],
+    "expected_page": 2
+  }
+]

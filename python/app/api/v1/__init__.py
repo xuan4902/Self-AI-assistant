@@ -1,1 +1,1 @@
-"""Version 1 HTTP routes preserving the existing /api contract."""
+"""第一版 HTTP 路由，统一挂载在 `/api` 路径下。"""

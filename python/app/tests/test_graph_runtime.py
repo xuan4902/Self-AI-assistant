@@ -52,3 +52,32 @@ def test_graph_replan_can_add_recovery_node():
     result = asyncio.run(GraphRuntime(max_retries=0, replan=replan).execute([GraphNode("broken", failed)]))
     assert result.results["recovery"].value == "recovered"
     assert result.status == "completed_with_recovery"
+
+
+def test_graph_times_out_a_step_and_does_not_retry_side_effect():
+    attempts = 0
+
+    async def slow(_):
+        nonlocal attempts
+        attempts += 1
+        await asyncio.sleep(0.1)
+
+    result = asyncio.run(GraphRuntime(max_retries=3, step_timeout_seconds=0.01).execute([
+        GraphNode("write", slow, retryable=False),
+    ]))
+
+    assert attempts == 1
+    assert result.results["write"].status == "failed"
+    assert "timeout" in result.results["write"].error.lower()
+
+
+def test_graph_rejects_plan_over_budget():
+    async def noop(_):
+        return None
+
+    try:
+        asyncio.run(GraphRuntime(max_nodes=1).execute([GraphNode("a", noop), GraphNode("b", noop)]))
+    except ValueError as error:
+        assert "budget" in str(error)
+    else:
+        assert False, "超出节点预算时应拒绝计划"

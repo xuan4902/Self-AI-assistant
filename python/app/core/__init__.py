@@ -1,1 +1,1 @@
-"""Configuration, security and application infrastructure."""
+"""配置、安全和应用基础设施。"""

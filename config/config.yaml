@@ -1,7 +1,7 @@
 # 对话模型配置
 llm:
   api_url: https://open.bigmodel.cn/api/paas/v4/chat/completions
-  api_key: "."
+  api_key: "${LLM_API_KEY}"
   model: glm-5.1
   # 快模型：规划/参数抽取/子Agent/RAG改写精排等内部步骤用它提速；最终答案仍用 model。
   # 留空则回落为 model（无行为变化）。
@@ -9,7 +9,7 @@ llm:
   temperature: 1.0
 embedding:
   api_url: https://open.bigmodel.cn/api/paas/v4/embeddings
-  api_key: "."
+  api_key: "${EMBEDDING_API_KEY}"
   model: embedding-3
 
 # 向量数据库配置
@@ -79,8 +79,13 @@ server:
   port: "8090"
 
 search:
-  api_key: "."               # 请填入你的 Tavily API Key（可选）
+  api_key: "${TAVILY_API_KEY}"
   api_url: "https://api.tavily.com/search"
+
+# 远程 HTTP 工具须显式列入域名白名单才允许实际调用。
+tools:
+  remote_allowed_hosts: []
+  timeout_seconds: 10
 
 # ===== 知识图谱（Neo4j，可选，不可用时跳过图检索）=====
 neo4j:

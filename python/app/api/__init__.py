@@ -1,1 +1,1 @@
-"""HTTP API packages."""
+"""HTTP 接口包。"""

@@ -1,4 +1,4 @@
-"""OpenAI-compatible chat and embedding client with deterministic fallback."""
+"""模型客户端：调用 OpenAI 兼容接口，未配置密钥时提供确定性模拟响应。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,10 @@ import httpx
 
 
 class LLMClient:
+    """封装模型的普通对话和流式对话接口。"""
+
     def __init__(self, api_url: str = "", api_key: str = "", model: str = "", fast_model: str = "", temperature: float = 1.0) -> None:
+        """保存模型连接和生成参数。"""
         self.api_url = api_url
         self.api_key = api_key
         self.model = model
@@ -18,9 +21,11 @@ class LLMClient:
 
     @property
     def available(self) -> bool:
+        """判断模型服务配置是否可用。"""
         return bool(self.api_url and self.api_key and self.api_key != "." and self.model)
 
     async def chat(self, user_message: str, system_prompt: str = "", fast: bool = False) -> str:
+        """发起一次对话；未配置服务时返回稳定模拟结果。"""
         if not self.available:
             return f"Mock 回答：{user_message}"
         messages = []
@@ -35,6 +40,7 @@ class LLMClient:
         return data["choices"][0]["message"]["content"]
 
     async def stream(self, user_message: str, system_prompt: str = "") -> AsyncIterator[str]:
+        """逐段返回模型输出，并兼容本地模拟模式。"""
         if not self.available:
             answer = await self.chat(user_message, system_prompt)
             for index in range(0, len(answer), 12):
@@ -62,4 +68,5 @@ class LLMClient:
                         yield content
 
     def _headers(self) -> dict:
+        """构造模型请求所需的认证头。"""
         return {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}

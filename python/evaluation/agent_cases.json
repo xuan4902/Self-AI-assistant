@@ -1,0 +1,12 @@
+[
+  {"id": "direct-hello", "query": "你好", "use_rag": false, "expect_actions": ["answer"]},
+  {"id": "direct-memory", "query": "请记住我喜欢简洁回答", "use_rag": false, "expect_actions": ["answer"]},
+  {"id": "rag-fastapi", "query": "FastAPI 异步接口是什么", "use_rag": true, "expect_actions": ["rag_search", "generate"]},
+  {"id": "rag-milvus", "query": "Milvus 如何做向量检索", "use_rag": true, "expect_actions": ["rag_search", "generate"]},
+  {"id": "rag-memory", "query": "长期记忆如何隔离", "use_rag": true, "expect_actions": ["rag_search", "generate"]},
+  {"id": "report-fastapi", "query": "生成一份 FastAPI 调研报告并保存", "use_rag": true, "expect_actions": ["rag_search", "generate", "review", "save_document"]},
+  {"id": "report-memory", "query": "整理一份记忆治理方案报告", "use_rag": true, "expect_actions": ["rag_search", "generate", "review", "save_document"]},
+  {"id": "report-analysis", "query": "分析 Milvus 与关键词检索的差异并总结", "use_rag": true, "expect_actions": ["rag_search", "generate", "review"]},
+  {"id": "tool-search", "query": "搜索最新 AGI 新闻", "use_rag": false, "expect_actions": ["answer"]},
+  {"id": "no-answer", "query": "火星明天天气如何", "use_rag": true, "expect_actions": ["rag_search", "generate"]}
+]

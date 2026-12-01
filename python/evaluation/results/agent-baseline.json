@@ -1,0 +1,166 @@
+{
+  "case_count": 10,
+  "task_success_rate": 1.0,
+  "plan_valid_rate": 1.0,
+  "plan_action_match_rate": 1.0,
+  "side_effect_idempotency_rate": 1.0,
+  "avg_steps": 4.8,
+  "cases": [
+    {
+      "id": "direct-hello",
+      "status": "completed",
+      "mode": "react",
+      "steps": 0,
+      "actions": [
+        "answer"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 10,
+      "run_id": "bcaac7d0-3e5c-455a-aa8a-8c12c50f4e10"
+    },
+    {
+      "id": "direct-memory",
+      "status": "completed",
+      "mode": "react",
+      "steps": 0,
+      "actions": [
+        "answer"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 18,
+      "run_id": "09b88734-8123-46e0-ac0b-d899f2ebdb96"
+    },
+    {
+      "id": "rag-fastapi",
+      "status": "completed",
+      "mode": "rag",
+      "steps": 4,
+      "actions": [
+        "rag_search",
+        "generate"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 59,
+      "run_id": "962a14e9-2c2b-417a-ad5c-6fd0eb009f86"
+    },
+    {
+      "id": "rag-milvus",
+      "status": "completed",
+      "mode": "rag",
+      "steps": 4,
+      "actions": [
+        "rag_search",
+        "generate"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 53,
+      "run_id": "1390909f-1b95-4b52-99fd-a59e36134606"
+    },
+    {
+      "id": "rag-memory",
+      "status": "completed",
+      "mode": "rag",
+      "steps": 4,
+      "actions": [
+        "rag_search",
+        "generate"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 50,
+      "run_id": "0c376a0f-7c9f-43f0-b12c-87eb49bdc962"
+    },
+    {
+      "id": "report-fastapi",
+      "status": "completed",
+      "mode": "rag_agent",
+      "steps": 10,
+      "actions": [
+        "rag_search",
+        "generate",
+        "review",
+        "answer",
+        "save_document"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 83,
+      "run_id": "63ce5853-dbc6-45b7-ae81-e1977fef1258"
+    },
+    {
+      "id": "report-memory",
+      "status": "completed",
+      "mode": "rag_agent",
+      "steps": 10,
+      "actions": [
+        "rag_search",
+        "generate",
+        "review",
+        "answer",
+        "save_document"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 44,
+      "run_id": "e031a861-fbac-4ec9-b1ff-46e08ae6ad80"
+    },
+    {
+      "id": "report-analysis",
+      "status": "completed",
+      "mode": "rag_agent",
+      "steps": 8,
+      "actions": [
+        "rag_search",
+        "generate",
+        "review",
+        "answer"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 85,
+      "run_id": "15e61a09-6d18-431f-8b48-cd0fe0ea3927"
+    },
+    {
+      "id": "tool-search",
+      "status": "completed",
+      "mode": "react",
+      "steps": 4,
+      "actions": [
+        "answer"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 48,
+      "run_id": "3b8990cb-4013-4388-987f-f6a5767d6e24"
+    },
+    {
+      "id": "no-answer",
+      "status": "completed",
+      "mode": "rag",
+      "steps": 4,
+      "actions": [
+        "rag_search",
+        "generate"
+      ],
+      "plan_valid": true,
+      "expected_actions_ok": true,
+      "side_effect_idempotent": true,
+      "answer_chars": 14,
+      "run_id": "1267d7c6-2bca-4334-94c9-82dca60fb156"
+    }
+  ],
+  "mode": "local-deterministic"
+}

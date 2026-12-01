@@ -1,0 +1,282 @@
+{
+  "case_count": 18,
+  "top_k": 3,
+  "recall_at_k": 1.0,
+  "mrr": 1.0,
+  "ndcg_at_k": 1.0,
+  "citation_support_rate": 1.0,
+  "no_answer_refusal_rate": 1.0,
+  "p50_latency_ms": 0.735,
+  "p95_latency_ms": 2.579,
+  "cases": [
+    {
+      "id": "fastapi",
+      "expected_document_id": "doc-fastapi",
+      "retrieved_document_ids": [
+        "doc-fastapi"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "fastapi",
+        "异步"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 2.579
+    },
+    {
+      "id": "milvus",
+      "expected_document_id": "doc-milvus",
+      "retrieved_document_ids": [
+        "doc-milvus"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "milvus",
+        "向量检索"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.791
+    },
+    {
+      "id": "no-answer-weather",
+      "expected_document_id": null,
+      "retrieved_document_ids": [],
+      "rank": null,
+      "support_terms": [],
+      "citation_supported": null,
+      "refused": true,
+      "latency_ms": 0.713
+    },
+    {
+      "id": "postgres-transaction",
+      "expected_document_id": "doc-pg",
+      "retrieved_document_ids": [
+        "doc-pg"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "postgresql",
+        "一致性"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.698
+    },
+    {
+      "id": "redis-cache",
+      "expected_document_id": "doc-redis",
+      "retrieved_document_ids": [
+        "doc-redis"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "redis",
+        "缓存"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.646
+    },
+    {
+      "id": "jwt-auth",
+      "expected_document_id": "doc-jwt",
+      "retrieved_document_ids": [
+        "doc-jwt"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "jwt",
+        "签名"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 1.008
+    },
+    {
+      "id": "bm25-keyword",
+      "expected_document_id": "doc-bm25",
+      "retrieved_document_ids": [
+        "doc-bm25",
+        "doc-vector"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "bm25",
+        "关键词"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.839
+    },
+    {
+      "id": "rrf-fusion",
+      "expected_document_id": "doc-rrf",
+      "retrieved_document_ids": [
+        "doc-rrf"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "rrf",
+        "融合"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.85
+    },
+    {
+      "id": "outbox-consistency",
+      "expected_document_id": "doc-outbox",
+      "retrieved_document_ids": [
+        "doc-outbox"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "outbox",
+        "事务"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.769
+    },
+    {
+      "id": "dead-letter",
+      "expected_document_id": "doc-dead",
+      "retrieved_document_ids": [
+        "doc-dead",
+        "doc-log"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "死信",
+        "重试"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.799
+    },
+    {
+      "id": "prompt-injection",
+      "expected_document_id": "doc-injection",
+      "retrieved_document_ids": [
+        "doc-injection"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "提示注入",
+        "拦截"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.693
+    },
+    {
+      "id": "memory-ttl",
+      "expected_document_id": "doc-ttl",
+      "retrieved_document_ids": [
+        "doc-ttl"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "衰减",
+        "ttl"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.761
+    },
+    {
+      "id": "tool-ssrf",
+      "expected_document_id": "doc-ssrf",
+      "retrieved_document_ids": [
+        "doc-ssrf",
+        "doc-timeout"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "白名单",
+        "ssrf"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.735
+    },
+    {
+      "id": "trace-id",
+      "expected_document_id": "doc-trace",
+      "retrieved_document_ids": [
+        "doc-trace"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "request_id",
+        "run_id"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.746
+    },
+    {
+      "id": "rate-limit",
+      "expected_document_id": "doc-limit",
+      "retrieved_document_ids": [
+        "doc-limit"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "限流",
+        "429"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.65
+    },
+    {
+      "id": "docker-sandbox",
+      "expected_document_id": "doc-sandbox",
+      "retrieved_document_ids": [
+        "doc-sandbox"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "沙箱",
+        "内存"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.686
+    },
+    {
+      "id": "no-answer-stock",
+      "expected_document_id": null,
+      "retrieved_document_ids": [],
+      "rank": null,
+      "support_terms": [],
+      "citation_supported": null,
+      "refused": true,
+      "latency_ms": 0.624
+    },
+    {
+      "id": "page-citation",
+      "expected_document_id": "doc-pdf",
+      "retrieved_document_ids": [
+        "doc-pdf"
+      ],
+      "rank": 1,
+      "support_terms": [
+        "部署",
+        "回滚"
+      ],
+      "citation_supported": true,
+      "refused": false,
+      "latency_ms": 0.626
+    }
+  ],
+  "dataset_sha256": "569b90f8d48c47d8737293382956e3c059e32371b903bdebcfa2eda1a4368b7e",
+  "mode": "local-retrieval",
+  "stages": {
+    "rewrite": "rule",
+    "rerank": "local"
+  }
+}

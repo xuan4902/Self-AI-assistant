@@ -1,4 +1,4 @@
-"""Declarative prompt skills and per-user installation state."""
+"""Skill 服务：管理内置清单、用户安装状态和可调用工具。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from app.services.tool_service import Tool
 
 
 def _manifest(skill_id: str, name: str, description: str, prompt: str) -> dict:
+    """构造内置 Skill 清单项。"""
     return {
         "id": skill_id, "name": name, "description": description,
         "category": "office", "source": "builtin", "source_url": "",
@@ -29,20 +30,26 @@ BUILTIN_SKILLS = [
 
 
 class SkillService:
+    """管理 Skill 清单、安装状态和工具映射。"""
+
     def __init__(self, llm=None, store=None) -> None:
+        """绑定模型与可选持久化仓储。"""
         self.llm = llm
         self.store = store
         self._installed: dict[str, dict[str, dict]] = {}
 
     def marketplace(self) -> dict:
+        """返回可安装的内置 Skill。"""
         return {"featured": deepcopy(BUILTIN_SKILLS), "github": [], "hub_status": "builtin"}
 
     def installed(self, user_id: str) -> list[dict]:
+        """列出指定用户已安装的 Skill。"""
         if self.store:
             return self.store.list_skills(str(user_id))
         return [deepcopy(value) for value in self._installed.get(str(user_id), {}).values()]
 
     def install(self, user_id: str, skill_id: str) -> None:
+        """从内置清单安装指定 Skill。"""
         manifest = next((item for item in BUILTIN_SKILLS if item["id"] == skill_id), None)
         if manifest is None:
             raise KeyError("skill manifest not found")
@@ -54,11 +61,13 @@ class SkillService:
             self.store.install_skill(str(user_id), skill)
 
     def uninstall(self, user_id: str, skill_id: str) -> bool:
+        """卸载指定用户的 Skill。"""
         if self.store:
             return self.store.uninstall_skill(str(user_id), skill_id)
         return self._installed.get(str(user_id), {}).pop(skill_id, None) is not None
 
     def toggle(self, user_id: str, skill_id: str, enabled: bool) -> bool:
+        """切换已安装 Skill 的启用状态。"""
         if self.store:
             return self.store.toggle_skill(str(user_id), skill_id, enabled)
         skill = self._installed.get(str(user_id), {}).get(skill_id)
@@ -68,6 +77,7 @@ class SkillService:
         return True
 
     def enabled_tools(self, user_id: str) -> dict[str, Tool]:
+        """把用户启用的 Skill 转换为可调用工具。"""
         result = {}
         skills = self.installed(str(user_id)) if self.store else self._installed.get(str(user_id), {}).values()
         for skill in skills:
@@ -76,6 +86,7 @@ class SkillService:
             name = "skill_" + re.sub(r"[^a-zA-Z0-9_]+", "_", skill["skill_id"]).strip("_")
 
             async def execute(params: dict, selected=deepcopy(skill)) -> str:
+                """渲染 Skill 提示词并调用模型。"""
                 prompt = selected["prompt_template"].replace("{{input}}", str(params.get("input", "")))
                 if self.llm:
                     return await self.llm.chat(prompt)

@@ -1,1 +1,1 @@
-"""Pydantic request and response contracts."""
+"""Pydantic 请求与响应结构。"""

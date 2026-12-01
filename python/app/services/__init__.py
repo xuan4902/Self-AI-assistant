@@ -1,1 +1,1 @@
-"""Application services and external adapters."""
+"""应用服务与外部设施适配器。"""

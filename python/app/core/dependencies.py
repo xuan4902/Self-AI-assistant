@@ -1,4 +1,4 @@
-"""Shared FastAPI dependencies for authenticated routes and database access."""
+"""公共路由依赖：解析当前用户、服务容器和数据库连接。"""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from app.core.container import BackendServices
 
 
 def current_user(request: Request, issuer: TokenIssuer | None = None) -> tuple[str, str]:
-    """Resolve the authenticated user from the existing Bearer token contract."""
+    """从 Bearer 令牌中解析当前用户。"""
     authorization = request.headers.get("Authorization", "")
     if not authorization.lower().startswith("bearer ") or not authorization[7:].strip():
         raise AuthError("missing_token", "缺少 Authorization 头")
@@ -21,17 +21,17 @@ def current_user(request: Request, issuer: TokenIssuer | None = None) -> tuple[s
 
 
 def get_current_user(request: Request) -> tuple[str, str]:
-    """Use with Depends(get_current_user) in new versioned routes."""
+    """为路由依赖提供当前用户。"""
     return current_user(request)
 
 
 def get_services(request: Request) -> BackendServices:
-    """Use with Depends(get_services) to access initialized services."""
+    """从应用状态中取得已初始化的服务容器。"""
     return request.app.state.services
 
 
 def get_db(request: Request) -> Iterator:
-    """Use with Depends(get_db) for a managed PostgreSQL connection."""
+    """提供自动关闭的 PostgreSQL 连接。"""
     store = request.app.state.services.rag.store
     if store is None:
         raise RuntimeError("PostgreSQL is not available")
@@ -40,7 +40,7 @@ def get_db(request: Request) -> Iterator:
 
 
 async def parse_body(request: Request) -> dict:
-    """Keep malformed JSON responses compatible with the existing API."""
+    """读取 JSON 对象，并把格式错误统一转换为认证错误。"""
     try:
         value = await request.json()
         if not isinstance(value, dict):

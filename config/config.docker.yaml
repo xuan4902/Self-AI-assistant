@@ -3,13 +3,13 @@
 # 本地 Python 服务仍用 config/config.yaml（localhost）。
 llm:
   api_url: https://open.bigmodel.cn/api/paas/v4/chat/completions
-  api_key: "."
+  api_key: "${LLM_API_KEY}"
   model: glm-5.2
   temperature: 1.0
 embedding:
   api_url: https://open.bigmodel.cn/api/paas/v4/embeddings
-  api_key: "."
-  model: glm-5.2
+  api_key: "${EMBEDDING_API_KEY}"
+  model: embedding-3
 
 # 向量数据库配置
 milvus:
@@ -66,8 +66,16 @@ server:
   port: "8090"
 
 search:
-  api_key: "REDACTED_API_KEY"
+  api_key: "${TAVILY_API_KEY}"
   api_url: "https://api.tavily.com/search"
+
+tools:
+  remote_allowed_hosts: []
+  timeout_seconds: 10
+
+rate_limit:
+  limit: 30
+  window_seconds: 60
 
 # ===== 知识图谱（Neo4j）=====
 neo4j:

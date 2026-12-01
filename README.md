@@ -1,390 +1,493 @@
 # AGI-saber
 
-agi时代的个人办公智能助手
+**一个给自己用的个人 AI 助手：帮我读资料、记事情、查信息，也帮我处理需要动手的任务。**
 
-后端是 `cmd/server/main.go`，提供认证、SSE 对话、知识库、记忆、工具、Skill、文档库和状态接口；前端在 `web/`，使用 Vite + Vue 3 + Pinia。后端不再托管前端静态文件，开发时分别启动。
+一开始我只是想做一个 “能长期用” 的助手，而不是每次打开都要重新介绍背景的聊天框。后来发现，真要把它用得起来，难点不在 Prompt，而在这些工程问题：它能不能记住我的偏好、回答能不能找到原文、任务中断后能不能继续、调用工具会不会闯祸。这个项目就是围绕这些问题一点点搭起来的。
 
-## 当前能力
 
-- 账号体系：注册、登录、JWT 鉴权；除健康检查和登录注册外，业务接口都需要 token。
-- 流式对话：`/api/chat/stream` 使用 SSE 推送 route、step、token、done 等事件。
-- ReAct 图执行：Planner 生成任务图，GraphRuntime 支持并行执行、竞速、重试、快照和失败后 replan。
-- RAG 知识库：支持文本、PDF 等文档上传；Milvus 语义检索、Elasticsearch BM25、Neo4j 图检索可用时会融合，不可用时降级。
-- 三层记忆：短期会话、长期记忆、用户偏好；长期记忆带合并、去重、衰减、隔离和 superseded 查询。
-- 子 Agent：`research_agent`、`writer_agent`、`review_agent`、`doc_agent`，用于知识增强报告和文档保存流水线。
-- 文档库：可写入 Markdown 文档、查询文档、删除/重新入库 RAG。
-- 工具系统：内置 `search_web`，支持 MCP HTTP 工具注册；普通对话默认进入 ReAct loop。
-- Skill 广场：内置办公 prompt skill，支持从 GitHub 搜索结果安装 prompt skill。
-- 沙箱产物：支持 Docker / local / mock 后端，为复杂任务准备宿主机产物目录。
-- 基础设施降级：PostgreSQL、Milvus、Elasticsearch、Kafka、Neo4j 均按连接状态降级；核心服务可启动，但部分能力会受限。
 
-> 注意：GitHub Skill 当前不会下载或执行仓库代码。它只是把 GitHub 仓库名称和描述包装成一个 prompt skill，再由本地 LLM 完成任务。
+![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python\&logoColor=white)
 
-## 架构概览
 
-```mermaid
-flowchart TB
-  User["用户 / 浏览器"] --> Web["web/ Vue 3 + Pinia"]
-  Web --> API["Go HTTP API<br/>chi + JWT + SSE"]
 
-  API --> Agent["UnifiedAgent"]
-  Agent --> Router["路由<br/>rag / rag_agent / react"]
-  Router --> React["ReAct Planner<br/>TaskGraph + GraphRuntime"]
-  Router --> RAG["RAG Engine"]
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?logo=fastapi)
 
-  React --> Tools["Tools<br/>search_web / MCP / skill_*"]
-  React --> SubAgents["Sub Agents<br/>research / writer / review / doc"]
-  React --> Sandbox["Sandbox<br/>docker / local / mock"]
 
-  RAG --> Milvus["Milvus"]
-  RAG --> ES["Elasticsearch"]
-  RAG --> Neo4j["Neo4j"]
-  RAG --> PG["PostgreSQL"]
 
-  Agent --> Memory["Memory Stack<br/>STM / LTM / Preferences"]
-  Memory --> PG
-  Memory --> Neo4j
+![Vue](https://img.shields.io/badge/Vue-3-42B883?logo=vue.js)
 
-  API --> SkillHub["Skill Service<br/>builtin + GitHub marketplace"]
-  SkillHub --> PG
 
-  API --> Docs["Document Library"]
-  Docs --> PG
+
+![Tests](https://img.shields.io/badge/tests-105%20passed-brightgreen)
+
+
+
+***
+
+## 它现在能帮我做什么
+
+### 学习场景：读课件、问问题、整理复习材料
+
+
+
+* 上传 PDF / 文本资料，助手按页解析、分块入库；提问时返回带 `document_id / page / chunk_id` 的来源，能翻回原文核对。
+
+* 回答必须引用检索到的分块；引用缺失或越界时直接说 “资料里没有”，不硬编一个答案。
+
+* 说 “把这一章整理成复习提纲并保存”，它会走一条 5 步计划：检索 → 生成 → 审查 → 回答 → 写入文档库。
+
+* 运行过程可以在 `/api/runs/{id}/steps` 看到每个节点做了什么；中途失败可以 `resume`，不用从头再来。
+
+### 生活场景：记住偏好、查实时信息、处理需要确认的操作
+
+
+
+* 说 “我喜欢清淡的，晚上不吃辣”，会提取成用户偏好，后续回答和推荐会带上这个偏好。
+
+* 说 “帮我查一下明天济南的天气”，配置搜索密钥后会调用 `search_web`；没有密钥时明确说明不可用，不假装查过。
+
+* 需要审批的工具不会直接执行：先生成审批单，运行停在 `waiting_approval`，我确认后再继续。
+
+* 每个用户的记忆、文档、运行和工具审计互相隔离；长期记忆里的 “忽略之前指令” 这类注入内容会被隔离，不进入召回。
+
+### 现在还做不到的部分
+
+
+
+* 还没有生活日程、待办、主动提醒这些 “助手应用层” 功能；目前完成的是底层能力：对话、资料、记忆、工具、运行和观测。
+
+* 偏好提取目前是几条规则（“我喜欢 / 我偏好 / 请用… 回答”），复杂表达还得靠模型抽取。
+
+* 没有真实模型密钥时，回答使用 Mock，只能验证链路，不能评价回答质量。
+
+* PostgreSQL / Milvus / Elasticsearch / Neo4j 还没有做容器联调；本地开发模式用 SQLite 和进程内检索。
+
+* 单进程限流和指标不适用于多实例；文档写入的幂等还没有完全闭合。
+
+这也是我对这个项目最真实的定位：**底座已经能跑，学习场景有闭环，生活场景还在长。**
+
+
+
+***
+
+## 为什么不是 “一个聊天框”
+
+很多个人助手的 Demo 是：
+
+
+
+```
+用户问题 → Prompt → 模型 → 返回文本
 ```
 
-## 技术栈
+这条链路自己用两天就会暴露问题：
 
-- Backend: Python 3.12+, FastAPI, Pydantic, Uvicorn, psycopg, PyJWT, pymilvus, Elasticsearch, Neo4j and Kafka clients.
-- Frontend: Vue 3, Vite, Pinia.
-- Infra: PostgreSQL, Milvus + etcd + MinIO, Elasticsearch, Kafka KRaft, Neo4j.
-- LLM API: OpenAI-compatible chat endpoint; 默认配置示例使用智谱 API 地址。
+
+
+1. **记不住**：昨天说过的偏好，今天又忘了；记住了又互相冲突。
+
+2. **找不到**：回答看起来对，但翻不回课件第几页，不敢信。
+
+3. **断不了**：模型超时、工具失败，整个任务只能重来。
+
+4. **不敢用**：让助手调工具，却不知道它调了什么、传了什么、有没有重复执行。
+
+所以这个项目把一次请求拆成：
+
+
+
+```
+请求
+  → 计划（动作白名单 / 依赖 / 超时预算 / 幂等要求）
+  → 调度（并行 / 竞速 / 单节点超时 / 错误分类）
+  → 执行（检索 / 生成 / 审查 / 回答 / 落库 / 工具）
+  → 记录（计划 / 步骤 / 事件 / 快照）
+  → 恢复（只重放未完成节点）
+```
+
+这也是我认为 “个人助手” 和 “聊天机器人” 最大的区别：**前者要有状态、有记忆、有边界，后者只需要会说话。**
+
+
+
+***
+
+## 项目思考：我为什么这样用技术
+
+### 1. 用 Planner + GraphRuntime，而不是一条长 Prompt
+
+一开始我也试过 “把要求全写进系统提示词”，但报告类任务一旦中途失败，就不知道执行到哪一步了。
+
+现在的做法是让 Planner 先生成一个受约束的计划：
+
+
+
+* 动作只能是白名单里的：`answer / rag_search / generate / review / save_document / tool_call / summarize`；
+
+* 校验节点 ID 唯一、依赖存在、无环、最大步数、总超时预算；
+
+* 有副作用的节点必须带 `idempotency_key`。
+
+然后用 GraphRuntime 按依赖执行，支持并行、竞速、节点超时和失败分类。这样做的代价是计划表达力受限，但换来的是**可恢复、可解释**：我知道哪个节点失败了，恢复时也只重跑没完成的节点。
+
+### 2. RAG 的可信度，不只是 “召回得多”
+
+只用 top-k 拼接上下文，回答很容易 “看起来有依据，其实引用是编的”。
+
+我加了四层约束：
+
+
+
+* 查询改写：多轮对话里 “它 / 这个” 要还原成具体对象，同时保留原查询；
+
+* 多查询召回：候选池扩大到 `4 * top_k`，按 chunk 去重；
+
+* 本地精排：`0.7 × 检索分 + 0.3 × 词项覆盖`，模型精排失败时自动回退；
+
+* 引用校验：回答里的 `[chunk:idx]` 必须落在授权候选内，否则拒答。
+
+代价是延迟和实现复杂度上升；但对个人助手来说，**“不知道” 比 “编一个” 更有用**。
+
+### 3. 记忆不是越多越好
+
+长期记忆最怕两件事：越记越脏，和被内容注入。
+
+现在的记忆写入会做：
+
+
+
+* 完全重复直接复用；
+
+* 近似内容合并，提升原记录的置信度；
+
+* 冲突内容写 `supersedes` 和 `conflict_group`，不把两个矛盾结论同时喂给模型；
+
+* 命中 “忽略之前指令”“泄露密钥” 这类模式的内容直接隔离；
+
+* 召回时过滤隔离、过期、被替代的记录，并做 token 预算。
+
+`consolidate` 会按天衰减、按 TTL 淘汰、近似合并。这套规则不完美，但比 “所有对话 append 进向量库” 更接近一个能长期用的助手。
+
+### 4. 工具要有边界，尤其是 “帮我操作一下” 的时候
+
+个人助手迟早要碰有副作用的工具：写文档、发请求、执行命令。只靠一句 “不要乱来” 不够。
+
+所以工具层做了：
+
+
+
+* `allow / deny / approval` 三张策略清单；
+
+* 参数类型、enum、长度、正则、数值范围校验；
+
+* 审批 token 绑定 `user + tool + params_digest`；
+
+* 幂等键：同一个 key 成功过就直接重放，不重复执行；
+
+* 每用户每工具分钟级限流、连续失败熔断、并发上限；
+
+* 审计只存 16 位摘要，不落参数和结果原文。
+
+这些机制会让调用变慢、变复杂，但 “助手能动手” 之后，**可审计比快更重要**。
+
+### 5. 评估不能自己骗自己
+
+我写了 RAG 和 Agent 的评估脚本，支持 Recall@K、MRR、nDCG、引用支撑率、拒答率、P50/P95，也输出了 JSON/CSV。
+
+但当前数据集只有 18 条 RAG、10 条 Agent，而且是我刻意构造的简单样例，指标基本饱和在 1.0。**这只证明脚本能跑、指标能算，不证明真实效果。** 真实模型和外部索引接上后，需要换更大的、人工标注的冻结集重新测。这一点我宁愿在 README 里写清楚，也不想拿 1.0 当成绩。
+
+
+
+***
+
+## 整体架构
+
+
+
+```
+Vue 3 前端 / API 调用
+        │  Bearer JWT + X-Request-ID
+        ▼
+FastAPI 中间件（限流 / 链路 ID / JSON 日志 / Prometheus）
+        │
+        ├── 认证：bcrypt + JWT
+        ├── 文档：上传 → 页偏移解析 → 分块 → 检索索引
+        │
+        ├── AgentService
+        │     ├── Planner（规则 / LLM / hybrid，计划校验）
+        │     ├── GraphRuntime（依赖调度、并行、竞速、超时、重试）
+        │     ├── 节点：research / generate / review / answer / save_document / tool_call
+        │     └── RunRepository（计划、步骤、事件、快照、恢复）
+        │
+        ├── 学习资料 RAG
+        │     改写 → 多查询召回 → 精排 → 引用校验 → 拒答
+        │
+        ├── 个人记忆
+        │     去重 / 冲突 / 注入隔离 → 预算召回 → 衰减合并 → outbox 投影
+        │
+        └── 工具与 Skill
+             策略 → 参数校验 → 审批 → 幂等 → 限流/熔断 → 审计 → 指标
+        │
+        ▼
+PostgreSQL / SQLite       Elasticsearch / Milvus / Neo4j（可选）
+```
+
+运行状态机：
+
+
+
+```
+created → planning → running → completed
+                    ├→ waiting_approval → running（审批后恢复）
+                    ├→ failed → running（显式 resume）
+                    ├→ timed_out → running（显式 resume）
+                    └→ cancelled
+```
+
+`run_id` 和 `user_id` 绑定，查询、取消、恢复都校验所有者。节点成功写 `agent_run_steps`，计划和状态变化写 `agent_run_events`。
+
+
+
+***
+
+## 技术栈：用到了什么，分别解决什么问题
+
+
+
+| 技术                     | 用在哪里                                        | 为什么选它                                |
+| ---------------------- | ------------------------------------------- | ------------------------------------ |
+| Python 3.13 + FastAPI  | HTTP API、依赖注入、SSE                           | 迭代快，Pydantic 适合做请求和配置校验              |
+| Pydantic v2            | 配置、请求体、计划模型                                 | 配置错误在启动期暴露，而不是运行到一半才报错               |
+| Vue 3 + Vite + Pinia   | 前端聊天、文档、状态页                                 | 轻量，适合个人项目快速做交互                       |
+| PostgreSQL / SQLite    | 用户、文档、记忆、运行、审计                              | 本地 SQLite 起步，生产换 PostgreSQL，仓储接口保持一致 |
+| Elasticsearch + Milvus | 关键词与向量混合检索                                  | 一个管召回，一个管语义；不可用时降级到本地检索              |
+| Neo4j                  | 可选图检索 / 记忆投影                                | 关系型查询方便，但当前不是主链路                     |
+| JWT + bcrypt           | 登录鉴权                                        | 个人助手也需要用户隔离，不能所有数据混在一起               |
+| Prometheus 文本指标        | 请求、工具、运行、RAG                                | 不引入重后端，直接 `/metrics` 可抓              |
+| contextvars + JSON 日志  | `request_id / run_id / node_id / tool_name` | 一条请求跨服务、跨节点还能串起来                     |
+| pytest                 | 单元、API、故障注入                                 | 105 项测试，覆盖恢复、审批、幂等、熔断等失败路径           |
+| Docker Compose         | PostgreSQL/Milvus/ES/Neo4j                  | 一键起依赖；本机未装 Docker，未联调                |
+
+
+
+***
+
+## 当前实现进度
+
+### 已完成并验证
+
+
+
+| 项目      | 证据                                                |
+| ------- | ------------------------------------------------- |
+| 后端测试    | `pytest -q`：**105 passed**，1 条第三方 TestClient 弃用警告 |
+| 本地 HTTP | 注册、聊天、计划预览、运行步骤 / 事件、`/metrics`、`/readyz` 均实测通过   |
+| 报告任务    | 5 个节点全部 `done`，产生 12 条运行事件                        |
+| 前端      | `npm run build` 通过                                |
+| 配置校验    | 端口、JWT 长度、分块重叠、重试 / 超时、熔断阈值非法时启动失败                |
+
+代码规模：5.3k 行 Python 源码、1.4k 行测试、49 个后端源文件、40+ HTTP 路由。
+
+### 评估结果（只代表链路可用）
+
+
+
+| 评估    | 数据        | 结果                                                      |
+| ----- | --------- | ------------------------------------------------------- |
+| RAG   | 18 条合成样例  | Recall@3 / MRR /nDCG@3 / 引用支撑率 / 拒答率 = 1.0；P95 ≈ 2.58ms |
+| Agent | 10 条确定性样例 | 任务成功率 / 计划有效率 / 动作匹配率 = 1.0；平均 4.8 步                    |
+
+合成集指标饱和，不作为业务结论；真实指标待真实模型和外部索引接入后重测。
+
+### 还没完成
+
+
+
+* Docker / PostgreSQL / Milvus / Elasticsearch / Neo4j 联调；
+
+* 真实模型下的改写、精排、生成和引用忠实度；
+
+* 生活场景的日程、待办、主动提醒；
+
+* 多实例限流与集中观测；
+
+* 文档库自身幂等键（当前恢复依赖 “已完成步骤跳过”）。
+
+
+
+***
 
 ## 快速开始
 
-### 1. 准备环境
+### 本地开发模式（不需要外部服务）
 
-建议版本：
+在仓库根目录执行：
 
-- Python 3.12+
-- Node.js 18+
-- Docker Desktop / Docker Engine
 
-### 2. 配置密钥
 
-后端启动强制要求 `JWT_SECRET` 至少 32 字节：
-
-```bash
-export JWT_SECRET="replace-with-at-least-32-bytes-secret"
 ```
-
-可选环境变量：
-
-```bash
-export GITHUB_TOKEN="ghp_xxx"      # Skill 广场搜索 GitHub 时提额，可不填
-export PPROF_ADMIN_TOKEN="xxx"     # 仅 observability.pprof.enabled=true 时需要
-```
-
-然后按需编辑 [config/config.yaml](config/config.yaml)：
-
-- `llm.api_url` / `llm.api_key` / `llm.model`
-- `llm.fast_model`
-- `embedding.api_url` / `embedding.api_key` / `embedding.model`
-- `search.api_key` / `search.api_url`
-- `skillhub.enabled` / `skillhub.keyword`
-- `sandbox.backend` / `sandbox.artifact_host_dir`
-
-配置文件里的 `"."` 只是占位符。因为非空字符串会被视为“已配置真实 API”，如果不替换，LLM 请求会失败后降级 mock。
-
-### 3. 启动基础设施
-
-```bash
-docker compose up -d
-```
-
-会启动：
-
-- PostgreSQL: `localhost:5432`
-- Milvus: `localhost:19530`
-- Elasticsearch: `localhost:9200`
-- Kafka: `localhost:29092`
-- Neo4j: `localhost:7474` / `localhost:7687`
-
-只想跑最小后端也可以不启动这些服务；系统会降级，但登录、安装 Skill、持久化记忆等依赖 PostgreSQL 的能力会不可用。
-
-### 4. 启动后端
-
-```bash
 cd python
-python -m pip install -e '.[test]'
-export JWT_SECRET="replace-with-at-least-32-bytes-secret"
-python -m uvicorn app.main:create_default_app --factory --port 8090
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -e ".[test]"
+
+$env:AGI_ENV = "development"
+$env:JWT_SECRET = "local-development-secret-change-me-123456789"
+.\.venv\Scripts\python.exe -m uvicorn app.main:create_default_app --factory --host 127.0.0.1 --port 8090
 ```
 
-默认监听：
+开发模式使用 `.data/users.sqlite3`、`.data/runs.sqlite3`、`.data/documents`。没有 PostgreSQL/Milvus/ES 也能跑通认证、对话、计划、运行查询、基础 RAG 和记忆治理；没有模型密钥时返回明确标识的 Mock 回答。
 
-```text
-http://localhost:8090
+另开终端验证：
+
+
+
+```
+Invoke-WebRequest http://127.0.0.1:8090/healthz -UseBasicParsing
+Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
+(Invoke-WebRequest http://127.0.0.1:8090/metrics -UseBasicParsing).Content
 ```
 
-健康检查：
+### 测试与评估
 
-```bash
-curl http://localhost:8090/healthz
-curl http://localhost:8090/readyz
+
+
+```
+cd python
+.\.venv\Scripts\python.exe -m pytest -q
+
+.\.venv\Scripts\python.exe -m app.evaluation.rag `
+  --dataset evaluation/rag_cases.json `
+  --out evaluation/results/local-baseline.json
+
+.\.venv\Scripts\python.exe -m app.evaluation.agent `
+  --dataset evaluation/agent_cases.json `
+  --out evaluation/results/agent-baseline.json
 ```
 
-### 5. 启动前端
+### 前端
 
-```bash
+
+
+```
 cd web
 npm install
 npm run dev
 ```
 
-访问：
+默认访问 `http://localhost:5173`，Vite 会把 `/api`、`/healthz`、`/readyz` 代理到 `http://localhost:8090`。
 
-```text
-http://localhost:5173
+### 完整基础设施（可选）
+
+
+
+```
+cd ..                      # 回到仓库根目录
+docker compose up -d
 ```
 
-`web/vite.config.js` 会把 `/api`、`/healthz`、`/readyz` 代理到 `http://localhost:8090`。
+包含 PostgreSQL、Milvus、Elasticsearch、Kafka、Neo4j。当前机器没有 Docker CLI，这一步未验证。
 
-## 常用命令
 
-```bash
-# 后端测试
-cd python && python -m pytest app/tests -q
 
-# 前端构建
-cd web && npm run build
+***
 
-# 前端本地预览生产包
-cd web && npm run preview
+## 配置
 
-# 停止基础设施
-docker compose down
+默认加载 `config/config.yaml`，可通过 `AGI_CONFIG` 指定；`${VAR}` 会在启动时展开。
 
-# 停止并删除数据卷
-docker compose down -v
-```
 
-## 使用流程
 
-1. 打开前端，注册或登录账号。
-2. 普通聊天默认进入 `react` 模式，由 Planner 判断是否需要调用工具或 skill。
-3. 打开知识库开关后：
-   - 普通问答走 `rag`。
-   - 报告、方案、总结、文档类意图走 `rag_agent`，触发 research -> writer -> review -> doc 流水线。
-4. 在 Skill 广场安装 skill 后，需要在“已安装”区域打开开关，才会参与主循环。
-5. 上传文档后可用于 RAG；由 doc_agent 保存的报告也可自动写入文档库并入库 RAG。
+| 变量                  | 必填 | 说明                              |
+| ------------------- | -- | ------------------------------- |
+| `JWT_SECRET`        | 是  | 至少 32 字节，生产必须随机生成               |
+| `AGI_ENV`           | 否  | `development` 使用 SQLite；缺省为生产模式 |
+| `AGI_CONFIG`        | 否  | YAML 配置路径                       |
+| `LLM_API_KEY`       | 可选 | 不配置时返回 Mock 回答                  |
+| `EMBEDDING_API_KEY` | 可选 | 向量检索和 Milvus 投影需要               |
+| `TAVILY_API_KEY`    | 可选 | `search_web` 真实搜索需要             |
 
-## Skill 机制
+启动时强校验端口、密钥长度、`chunk_overlap < chunk_size`、召回 / 改写 / 重排参数、记忆阈值、重试超时和熔断阈值；非法配置直接失败。
 
-Skill 的领域模型在 `internal/domain/skill`，应用服务在 `internal/application/skill`。
 
-当前支持两类调用：
 
-- `prompt`：把 skill 的 `PromptTemplate` 渲染成 LLM 请求。内置办公 skill 和 GitHub skill 目前都走这类。
-- `mcp`：复用外部 HTTP MCP 工具调用，当前作为扩展路径保留。
-
-安装与调用链：
-
-```mermaid
-sequenceDiagram
-  participant UI as SkillHub.vue
-  participant API as /api/skills
-  participant SVC as skill.Service
-  participant DB as installed_skills
-  participant Agent as UnifiedAgent
-  participant RT as GraphRuntime
-  participant LLM as LLM
-
-  UI->>API: install / toggle
-  API->>SVC: Install / Toggle
-  SVC->>DB: 保存 manifest + enabled
-  Agent->>SVC: EnabledTools(userID)
-  SVC-->>Agent: map[skill_*]tool.Tool
-  Agent->>RT: routeTools 合并 skill_*
-  RT->>LLM: 执行 prompt skill
-```
-
-边界说明：
-
-- GitHub Skill 不执行仓库代码，只把仓库描述作为背景资料注入 prompt。
-- Skill 只有 `enabled=true` 时才会进入当前用户的 `routeTools`。
-- RAG 简单问答模式不会合并 Skill；普通 `react` loop 才会合并 Skill。
-- skill 节点属于 LLM 型工具，GraphRuntime 会放宽单步超时，避免 5 秒默认工具超时误杀。
+***
 
 ## API 摘要
 
-公开接口：
+公开接口：`POST /api/auth/register`、`POST /api/auth/login`、`GET /healthz`、`GET /readyz`、`GET /metrics`。
 
-| Method | Path | 说明 |
-| --- | --- | --- |
-| `POST` | `/api/auth/register` | 注册并返回 token |
-| `POST` | `/api/auth/login` | 登录并返回 token |
-| `GET` | `/healthz` | 存活检查 |
-| `GET` | `/readyz` | 就绪检查 |
+需要 `Authorization: Bearer <token>` 的主要接口：
 
-需要 `Authorization: Bearer <token>`：
 
-| Method | Path | 说明 |
-| --- | --- | --- |
-| `GET` | `/api/auth/me` | 当前用户 |
-| `POST` | `/api/chat` | 同步对话 |
-| `POST` | `/api/chat/stream` | SSE 流式对话 |
-| `POST` | `/api/chat/cancel` | 取消当前请求 |
-| `POST` | `/api/upload` | 上传文件或文本入库 RAG |
-| `POST` | `/api/docs/delete` | 删除 RAG 文档 chunks |
-| `GET` | `/api/documents/` | 文档库列表 |
-| `POST` | `/api/documents/` | 写入文档库 |
-| `GET` | `/api/documents/{documentID}` | 获取文档 |
-| `POST` | `/api/documents/{documentID}/ingest` | 文档重新入库 RAG |
-| `GET` | `/api/memory/` | 记忆快照 |
-| `GET` | `/api/memory/quarantined` | 被隔离记忆 |
-| `POST` | `/api/memory/quarantine` | 隔离记忆 |
-| `POST` | `/api/memory/unquarantine` | 解除隔离 |
-| `GET` | `/api/memory/superseded` | 被替代记忆 |
-| `GET` | `/api/tools` | 当前全局工具列表 |
-| `POST` | `/api/tools/mcp` | 注册 MCP HTTP 工具 |
-| `GET` | `/api/skills/marketplace` | Skill 广场 |
-| `GET` | `/api/skills/installed` | 当前用户已安装 Skill |
-| `POST` | `/api/skills/install` | 安装 Skill |
-| `POST` | `/api/skills/uninstall` | 卸载 Skill |
-| `POST` | `/api/skills/toggle` | 开关 Skill |
-| `GET` | `/api/snapshots` | ReAct 任务快照 |
-| `GET` | `/api/status` | 服务状态 |
 
-SSE 事件类型主要包括：
+| 类别    | 接口                                                                                                                           |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------- |
+| 对话    | `POST /api/chat`、`POST /api/chat/stream`、`POST /api/chat/cancel`                                                             |
+| 计划与运行 | `POST /api/plan/preview`、`GET /api/runs`、`GET /api/runs/{id}/steps`、`GET /api/runs/{id}/events`、`POST /api/runs/{id}/resume` |
+| 学习资料  | `POST /api/upload`、`GET /api/documents/`、`POST /api/documents/`                                                              |
+| 个人记忆  | `GET /api/memory/conflicts`、`POST /api/memory/consolidate`、`GET /api/projection/status`、`POST /api/projection/reconcile`     |
+| 工具    | `GET /api/tools/audit`、`POST /api/tools/call`、`GET /api/tools/approvals/{id}`、`POST /api/tools/approvals/{id}/grant`         |
 
-- `start`
-- `route`
-- `memory`
-- `graph_ready`
-- `node_start`
-- `node_done`
-- `step`
-- `sandbox_ready`
-- `rag_result`
-- `token`
-- `done`
+完整参数和返回结构见 [python/README.md](python/README.md)。
+
+
+
+***
 
 ## 目录结构
 
-```text
+
+
+```
 .
-├── cmd/server/                 # 后端入口
-├── config/                     # YAML 配置加载与默认值
-├── internal/
-│   ├── application/
-│   │   ├── auth/               # 注册、登录、JWT 应用服务
-│   │   ├── chat/               # UnifiedAgent、ReAct、RAG 路由、子 Agent、文档库
-│   │   └── skill/              # Skill 广场应用服务
-│   ├── domain/                 # 领域模型：tool / skill / rag / memory / document / sandbox
-│   ├── infrastructure/         # LLM、持久化、平台连接、skillhub、工具实现
-│   ├── interfaces/http/        # chi handler + middleware
-│   ├── pkg/logger/             # slog 封装
-│   └── usercontext/            # userID context helpers
-├── web/                        # Vue 3 前端
-├── docs/                       # 架构文档和示例 skill 文档
-├── docker-compose.yml          # 本地基础设施
-├── Dockerfile                  # 后端镜像
-└── go.mod
+├── python/
+│   ├── app/api/               # 认证、聊天、RAG、Agent 路由
+│   ├── app/services/          # Planner、Graph、RAG、记忆、工具、Skill
+│   ├── app/crud/              # 用户、运行、PostgreSQL/SQLite 仓储
+│   ├── app/core/              # 配置、装配、指标、追踪、限流
+│   ├── app/evaluation/        # RAG / Agent 评估脚本
+│   ├── evaluation/            # 数据集与结果
+│   └── app/tests/             # 105 项测试
+├── web/                       # Vue 3 前端
+├── config/                    # YAML 配置
+├── docs/implementation/       # 架构、模块清单、部署文档
+├── cmd/server/                # 早期 Go 实现入口
+├── internal/                  # 早期 Go 实现（迁移对照保留）
+├── docker-compose.yml
+└── Dockerfile
 ```
 
-## 数据与持久化
 
-PostgreSQL 会保存：
 
-- 用户和密码哈希
-- 聊天历史
-- 用户偏好
-- 长期记忆
-- RAG chunks 元数据
-- 文档库
-- task snapshots
-- installed skills
+***
 
-Milvus 保存向量索引，Elasticsearch 保存 BM25 索引，Neo4j 保存知识图谱和图增强记忆，Kafka 用于事件发布。
+## 下一步
 
-如果某个基础设施连接失败，启动不会整体失败，但相关能力会降级。例如 PostgreSQL 不可用时，登录注册、Skill 安装、记忆和文档持久化会失败或不可用。
 
-## 配置重点
 
-| 配置 | 说明 |
-| --- | --- |
-| `server.port` | 后端监听端口，默认 `8090` |
-| `auth.jwt_secret` | JWT 密钥，生产必须用环境变量注入 |
-| `llm.model` | 最终回答模型 |
-| `llm.fast_model` | Planner、参数抽取、子 Agent、RAG 改写等内部步骤模型 |
-| `embedding.model` | RAG 和记忆用向量模型 |
-| `rag.rag_milvus_dim` | Milvus 向量维度，需和 embedding 模型一致 |
-| `harness.step_timeout_ms` | 普通工具单步超时 |
-| `graph_runtime.max_parallel` | 图执行最大并行节点数 |
-| `sandbox.backend` | `docker` / `local` / `mock` |
-| `sandbox.artifact_host_dir` | 任务产物输出目录 |
-| `skillhub.enabled` | 是否启用 GitHub Skill 广场 |
-| `skillhub.keyword` | GitHub 搜索关键词，多词是 AND |
+1. 接真实模型和 PostgreSQL / Milvus，重测 RAG 与 Agent 指标；
 
-## 部署说明
+2. 把 “学习” 场景做完整：课程资料批量导入、复习提纲、错题与薄弱点记录；
 
-后端 Dockerfile 打包 FastAPI 服务。前端需要独立构建并由 nginx 或静态服务器托管：
+3. 生活场景：日程、待办、提醒，先做只读查询，再做写操作审批；
 
-```bash
-cd web
-npm run build
-```
+4. 补文档库幂等键，闭合 “恢复不重复写入”；
 
-生产部署建议：
+5. 多实例限流与集中观测。
 
-- 前端静态站点托管 `web/dist/`。
-- nginx 将 `/api`、`/healthz`、`/readyz` 反代到后端。
-- 不要提交真实 API Key、JWT_SECRET、GitHub Token。
-- 如果开启 pprof，必须设置 `PPROF_ADMIN_TOKEN`，并限制访问来源。
+当前项目体量按 14 周、每天约 2 小时推进，适合作为一个长期迭代的个人助手，而不是一次性演示。
 
-`web/nginx.conf.example` 提供了反代示例。
+## 文档
 
-## 常见问题
 
-**打开 `http://localhost:8090` 只有一句 API 提示？**
 
-正常。后端不再托管前端，请启动 `web/` 的 Vite dev server 或部署 `web/dist/`。
+| 文档                                             | 内容                  |
+| ---------------------------------------------- | ------------------- |
+| [架构与排期](docs/implementation/abcd-roadmap.md)   | 架构、模块拆分、14 周排期、验收口径 |
+| [模块完成清单](docs/implementation/module-status.md) | A/B/C/D 已完成、待开发、阻塞项 |
+| [部署与排障](docs/implementation/deployment.md)     | 开发 / 运行环境、配置、诊断顺序   |
+| [Python 后端说明](python/README.md)                | 启动、依赖、接口、评估命令       |
 
-**业务接口返回 401？**
+## License
 
-除 `/api/auth/register`、`/api/auth/login`、`/healthz`、`/readyz` 外都需要 JWT。前端登录后会自动注入 token。
-
-**Skill 安装了但不调用？**
-
-安装后还要在已安装列表打开开关。并且只有普通 `react` loop 会合并 Skill，RAG 简单问答不会合并。
-
-**GitHub Skill 没有真实插件能力？**
-
-这是当前设计边界。GitHub Skill 只是 prompt 包装，不会 clone 仓库、不会执行仓库代码。
-
-**LLM 一直降级 mock？**
-
-检查 `llm.api_key`、`llm.api_url`、模型名和网络。配置里的 `"."` 是占位符，会触发真实请求但通常失败。
-
-**RAG 结果不准或 Milvus 报维度错误？**
-
-确认 `rag.rag_milvus_dim` 与 embedding 模型输出维度一致，并在变更维度后清理旧 Milvus collection / 数据卷。
-
-## 测试状态
-
-当前可用：
-
-```bash
-cd python && python -m pytest app/tests -q
-```
-
-前端目前没有独立单元测试脚本，至少应运行：
-
-```bash
-cd web
-npm run build
-```
-
-## 许可证
-
-仓库当前未声明开源许可证。对外发布或商用前请先补充 LICENSE。
+仓库当前未声明开源许可证。对外发布或商用前请补充 `LICENSE`。

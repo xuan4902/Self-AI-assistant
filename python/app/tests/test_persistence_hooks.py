@@ -134,3 +134,13 @@ def test_postgres_outbox_sql_matches_existing_go_schema(monkeypatch):
     store.claim_outbox("milvus", 10, "worker")
     assert "available_at<=NOW()" in connection.calls[0][0]
     assert "next_attempt_at" not in connection.calls[0][0]
+
+
+def test_bootstrap_backfills_known_document_owners(monkeypatch):
+    connection = RecordingConnection()
+    store = PostgresStore("unused")
+    monkeypatch.setattr(store, "connection", lambda: connection)
+
+    store.bootstrap()
+
+    assert any("UPDATE rag_chunks" in query and "created_by" in query for query, _ in connection.calls)

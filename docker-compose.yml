@@ -6,6 +6,9 @@ services:
       - "8090:8090"
     environment:
       JWT_SECRET: "${JWT_SECRET}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
+      TAVILY_API_KEY: "${TAVILY_API_KEY:-}"
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
     depends_on:
       postgres:

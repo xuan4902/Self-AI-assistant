@@ -1,1 +1,1 @@
-"""ORM model slot. Current PostgreSQL repositories use psycopg directly."""
+"""数据库模型预留包；当前仓储直接使用 psycopg。"""

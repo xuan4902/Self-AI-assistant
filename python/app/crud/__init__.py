@@ -1,1 +1,1 @@
-"""PostgreSQL repositories and data access."""
+"""PostgreSQL 仓储与数据访问。"""

@@ -1,1 +1,1 @@
-"""Backend unit and API contract tests."""
+"""后端单元测试与接口契约测试。"""

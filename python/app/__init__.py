@@ -1,1 +1,1 @@
-"""AGI-saber FastAPI backend."""
+"""AGI-saber 后端服务包。"""

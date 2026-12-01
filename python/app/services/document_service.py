@@ -1,4 +1,4 @@
-"""Versioned local document library compatible with the Go API shapes."""
+"""版本化文档库：保存正文与元数据，并支持指定版本写入 RAG。"""
 
 from __future__ import annotations
 
@@ -11,20 +11,26 @@ from app.services.rag_service import IngestResult, RAGEngine
 
 
 def _now() -> str:
+    """返回 UTC 格式的当前时间。"""
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _id(prefix: str) -> str:
+    """生成带业务前缀的随机标识。"""
     return f"{prefix}_{secrets.token_hex(8)}"
 
 
 class DocumentLibrary:
+    """使用本地文件保存文档索引和版本正文。"""
+
     def __init__(self, base_dir: Path, rag: RAGEngine | None = None) -> None:
+        """设置文档目录和可选的 RAG 服务。"""
         self.base_dir = Path(base_dir)
         self.rag = rag
         self.base_dir.mkdir(parents=True, exist_ok=True)
 
     def write(self, request: dict) -> dict:
+        """创建文档或追加版本，并可立即写入 RAG。"""
         title = str(request.get("title", "")).strip()
         content = str(request.get("content_md", "")).strip()
         if not title or not content:
@@ -73,15 +79,18 @@ class DocumentLibrary:
         return result
 
     def list(self) -> list[dict]:
+        """按更新时间倒序列出文档。"""
         return sorted(self._load_index(), key=lambda item: item["updated_at"], reverse=True)
 
     def get(self, document_id: str) -> tuple[dict, dict]:
+        """读取文档元数据和最新版本。"""
         document = next((item for item in self._load_index() if item["id"] == document_id), None)
         if document is None:
             raise KeyError(f"document not found: {document_id}")
         return dict(document), self.get_version(document["latest_version_id"])
 
     def get_version(self, version_id: str) -> dict:
+        """从本地文件读取指定版本。"""
         for document in self._load_index():
             path = self.base_dir / document["id"] / f"{version_id}.json"
             if path.exists():
@@ -93,16 +102,21 @@ class DocumentLibrary:
         raise KeyError(f"version not found: {version_id}")
 
     def ingest(self, document_id: str, version_id: str = "") -> IngestResult:
+        """把指定版本或最新版本写入 RAG。"""
         if self.rag is None:
             raise RuntimeError("RAG is not available")
         document, latest = self.get(document_id)
         version = self.get_version(version_id) if version_id else latest
+        if version["document_id"] != document_id:
+            raise ValueError("version does not belong to document")
         return self.rag.ingest(version["content_md"], {
             "document_id": document_id, "version_id": version["id"],
-            "section": version.get("summary", ""),
+            "section": version.get("summary", ""), "user_id": document.get("created_by", ""),
+            "page_offsets": (version.get("metadata") or {}).get("page_offsets", []),
         })
 
     def _load_index(self) -> list[dict]:
+        """读取本地文档索引；文件不存在时返回空列表。"""
         path = self.base_dir / "index.json"
         if not path.exists():
             return []
@@ -110,6 +124,7 @@ class DocumentLibrary:
         return data.get("documents", [])
 
     def _save_index(self, documents: list[dict]) -> None:
+        """通过临时文件原子替换文档索引。"""
         path = self.base_dir / "index.json"
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps({"documents": documents}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -117,31 +132,42 @@ class DocumentLibrary:
 
 
 class PostgresDocumentLibrary:
+    """使用 PostgreSQL 仓储保存文档及版本。"""
+
     def __init__(self, store, rag: RAGEngine | None = None) -> None:
+        """绑定数据仓储和可选的 RAG 服务。"""
         self.store = store
         self.rag = rag
 
     def write(self, request: dict) -> dict:
+        """写入文档版本，并按请求选择是否摄取。"""
         result = self.store.write_document(request)
         if request.get("ingest_to_rag") and self.rag:
             result["ingest"] = self.ingest(result["document"]["id"], result["version"]["id"]).to_dict()
         return result
 
     def list(self) -> list[dict]:
+        """列出仓储中的有效文档。"""
         return self.store.list_documents()
 
     def get(self, document_id: str) -> tuple[dict, dict]:
+        """读取文档元数据和最新版本。"""
         return self.store.get_document(document_id)
 
     def get_version(self, version_id: str) -> dict:
+        """读取指定文档版本。"""
         return self.store.get_document_version(version_id)
 
     def ingest(self, document_id: str, version_id: str = "") -> IngestResult:
+        """把指定版本或最新版本写入 RAG。"""
         if self.rag is None:
             raise RuntimeError("RAG is not available")
         document, latest = self.get(document_id)
         version = self.get_version(version_id) if version_id else latest
+        if version["document_id"] != document_id:
+            raise ValueError("version does not belong to document")
         return self.rag.ingest(version["content_md"], {
             "document_id": document_id, "version_id": version["id"],
-            "section": version.get("summary", ""),
+            "section": version.get("summary", ""), "user_id": document.get("created_by", ""),
+            "page_offsets": (version.get("metadata") or {}).get("page_offsets", []),
         })

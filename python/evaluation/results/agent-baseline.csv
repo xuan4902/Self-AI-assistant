@@ -1,0 +1,11 @@
+﻿id,status,mode,steps,answer_chars
+direct-hello,completed,react,0,10
+direct-memory,completed,react,0,18
+rag-fastapi,completed,rag,4,59
+rag-milvus,completed,rag,4,53
+rag-memory,completed,rag,4,50
+report-fastapi,completed,rag_agent,10,83
+report-memory,completed,rag_agent,10,44
+report-analysis,completed,rag_agent,8,85
+tool-search,completed,react,4,48
+no-answer,completed,rag,4,14

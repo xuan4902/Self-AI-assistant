@@ -1,1 +1,1 @@
-"""Shared utility functions."""
+"""公共工具函数。"""
