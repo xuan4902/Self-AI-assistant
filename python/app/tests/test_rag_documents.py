@@ -1,4 +1,5 @@
 from app.services.document_service import DocumentLibrary
+from app.services.hybrid_service import EmbeddingDimensionError, HybridIndex
 from app.services.rag_service import RAGEngine, TextSplitter
 
 
@@ -54,7 +55,7 @@ def test_rag_uses_hybrid_index_when_available():
             self.indexed.extend(rows)
 
         def search(self, query, top_k):
-            return [{"id": 99, "content": "外部混合检索结果", "score": 0.9}]
+            return [{"id": 99, "content": "外部混合检索结果", "score": 0.9, "page": 2, "start_offset": 40}]
 
         def delete(self, doc_hash):
             pass
@@ -65,4 +66,66 @@ def test_rag_uses_hybrid_index_when_available():
     answer, results = rag.query("任何问题")
     assert hybrid.indexed
     assert results[0].chunk.id == 99
+    assert results[0].source["page"] == 2
+    assert results[0].source["start_offset"] == 40
     assert "外部混合检索结果" in answer
+
+
+def test_embedding_dimension_mismatch_fails_fast():
+    class Embedder:
+        available = True
+
+        def embed(self, text):
+            return [0.1, 0.2, 0.3]
+
+    class Milvus:
+        def has_collection(self, name):
+            return False
+
+    try:
+        HybridIndex(milvus=Milvus(), embedding=Embedder(), dimension=2)
+    except EmbeddingDimensionError as error:
+        assert "rag_milvus_dim 2" in str(error)
+    else:
+        raise AssertionError("dimension mismatch must fail")
+
+
+def test_external_result_wins_over_high_local_similarity():
+    class Hybrid:
+        def index(self, doc_hash, rows):
+            pass
+
+        def search(self, query, top_k, user_id=None):
+            return [{"id": 1, "content": "外部低分结果", "score": 0.016, "doc_hash": "remote", "chunk_idx": 0, "page": 3}]
+
+        def delete(self, doc_hash):
+            pass
+
+    rag = RAGEngine(hybrid=Hybrid(), top_k=3, chunk_size=20, chunk_overlap=4)
+    rag.ingest("FastAPI 异步接口的高相似本地文档")
+    _, results = rag.query("FastAPI 异步接口")
+    assert results[0].chunk.content == "外部低分结果"
+    assert results[0].source["page"] == 3
+
+
+def test_rag_layer_fuses_backend_rankings_by_chunk_identity():
+    class Hybrid:
+        def index(self, doc_hash, rows):
+            pass
+
+        def search_channels(self, query, top_k, user_id=None):
+            return [
+                [{"id": "a", "content": "ES 第一", "doc_hash": "d1", "chunk_idx": 0, "page": 2, "start_offset": 10}],
+                [{"id": "b", "content": "Milvus 第一", "doc_hash": "d2", "chunk_idx": 0, "page": 5, "start_offset": 40},
+                 {"id": "a", "content": "两边都命中", "doc_hash": "d1", "chunk_idx": 0, "page": 2, "start_offset": 10}],
+            ]
+
+        def delete(self, doc_hash):
+            pass
+
+    rag = RAGEngine(hybrid=Hybrid(), top_k=2, rrf_k=60)
+    _, results = rag.query("融合")
+    assert results[0].source["document_id"] == ""
+    assert results[0].chunk.content == "ES 第一"
+    assert results[0].source["page"] == 2
+    assert results[1].chunk.content == "Milvus 第一"

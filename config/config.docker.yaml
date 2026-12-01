@@ -6,6 +6,8 @@ llm:
   api_key: "${LLM_API_KEY}"
   model: glm-5.2
   temperature: 1.0
+  cost_prompt_per_1k: 0.0
+  cost_completion_per_1k: 0.0
 embedding:
   api_url: https://open.bigmodel.cn/api/paas/v4/embeddings
   api_key: "${EMBEDDING_API_KEY}"
@@ -21,18 +23,14 @@ postgres:
   host: postgres
   port: 5432
   user: aiagent
-  password: aiagent123
+  password: "${POSTGRES_PASSWORD}"
   database: aiagent
 
 elasticsearch:
   addresses:
     - http://elasticsearch:9200
   username: elastic
-  password: changeme
-
-kafka:
-  brokers:
-    - kafka:9092
+  password: "${ELASTIC_PASSWORD}"
   topic: agent-events
 
 #rag策略
@@ -77,43 +75,23 @@ rate_limit:
   limit: 30
   window_seconds: 60
 
+redis:
+  enabled: true
+  url: "redis://:${REDIS_PASSWORD}@redis:6379/0"
+
+cors:
+  origins:
+    - "http://localhost:5173"
+    - "http://127.0.0.1:5173"
+
 # ===== 知识图谱（Neo4j）=====
 neo4j:
   uri: "bolt://neo4j:7687"
   user: "neo4j"
-  password: "password123"
+  password: "${NEO4J_PASSWORD}"
   max_hops: 2
   weight: 0.3
   enabled: true
-
-# ===== 沙箱执行 =====
-# 容器内没装 docker CLI，沙箱 backend 改为 mock 避免启动期 probe 失败拖慢。
-# 真要在容器内跑 docker 沙箱需要挂 /var/run/docker.sock 并安装 docker CLI。
-sandbox:
-  enabled: true
-  backend: "mock"
-  image: "ubuntu:22.04"
-  timeout_ms: 30000
-  max_output_bytes: 65536
-  memory_limit_mb: 256
-  cpu_percent: 50
-  max_pids: 64
-  network_disabled: true
-  readonly_rootfs: true
-
-security:
-  max_command_length: 500
-  allowlist_mode: false
-  allowlist:
-    - "ls"
-    - "cat"
-    - "echo"
-    - "pwd"
-    - "date"
-    - "python3"
-    - "node"
-    - "go"
-    - "java"
 
 # ===== 图运行时（ReAct 并行调度 + 竞速）=====
 graph_runtime:

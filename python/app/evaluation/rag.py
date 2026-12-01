@@ -40,30 +40,62 @@ def evaluate_cases(cases: list[dict], top_k: int = 3, rewrite: bool = False,
         expected = case.get("expected_document_id")
         rank = retrieved.index(expected) + 1 if expected in retrieved else None
         expected_terms = [str(term).lower() for term in case.get("expected_terms", [])]
-        supported = bool(rows) and any(
-            term in (rows[0]["chunk"]["content"] if rows else "").lower() for term in expected_terms
-        ) if expected_terms else None
+        retrieved_text = "\n".join(
+            str(item.get("chunk", {}).get("content", "")) for item in rows[:top_k]
+        ).lower()
+        evidence_coverage = (
+            all(term in retrieved_text for term in expected_terms) if expected_terms else None
+        )
+        citation_support = _citation_support(case, rows, expected_terms)
         details.append({
             "id": case["id"], "expected_document_id": expected,
             "retrieved_document_ids": retrieved, "rank": rank,
-            "support_terms": expected_terms, "citation_supported": supported,
+            "support_terms": expected_terms, "evidence_coverage": evidence_coverage,
+            "citation_supported": citation_support,
             "refused": not rows, "latency_ms": latency_ms,
         })
     answerable = [item for item in details if item["expected_document_id"] is not None]
     unanswerable = [item for item in details if item["expected_document_id"] is None]
-    supported_cases = [item for item in details if item["citation_supported"] is not None]
     latencies = sorted(item["latency_ms"] for item in details)
     return {
         "case_count": len(details), "top_k": top_k,
         "recall_at_k": _mean([item["rank"] is not None for item in answerable]),
-        "mrr": _mean([1 / item["rank"] for item in answerable if item["rank"] is not None]),
+        # MRR 的分母必须是全部可答案样本，未召回按 0 计，不能只对 rank 非空求平均。
+        "mrr": _mean([1 / item["rank"] if item["rank"] is not None else 0.0 for item in answerable]),
         "ndcg_at_k": _mean([_ndcg(item["rank"], top_k) for item in answerable]),
-        "citation_support_rate": _mean([bool(item["citation_supported"]) for item in supported_cases]),
+        "evidence_coverage_rate": _mean([
+            bool(item["evidence_coverage"]) for item in details
+            if item["evidence_coverage"] is not None
+        ]),
+        # 只有数据集带 answer/citations 时才计算引用支撑率；检索结果不能冒充引用忠实度。
+        "citation_support_rate": _mean([
+            bool(item["citation_supported"]) for item in details
+            if item["citation_supported"] is not None
+        ]),
+        "citation_support_evaluated": sum(1 for item in details if item["citation_supported"] is not None),
         "no_answer_refusal_rate": _mean([item["refused"] for item in unanswerable]),
+        "refusal_accuracy": _mean([
+            item["refused"] if item["expected_document_id"] is None else not item["refused"]
+            for item in details
+        ]),
         "p50_latency_ms": _percentile(latencies, 50),
         "p95_latency_ms": _percentile(latencies, 95),
         "cases": details,
     }
+
+
+def _citation_support(case: dict, rows: list[dict], expected_terms: list[str]) -> bool | None:
+    """检查答案引用的来源是否真的支撑结论；没有答案标注时返回 None。"""
+    citations = case.get("citations")
+    if citations is None:
+        return None
+    cited_ids = {str(value.get("document_id", "")) for value in citations if isinstance(value, dict)}
+    cited_text = "\n".join(
+        str(item.get("chunk", {}).get("content", "")).lower()
+        for item in rows
+        if str(item.get("source", {}).get("document_id", "")) in cited_ids
+    )
+    return bool(citations) and all(term in cited_text for term in expected_terms)
 
 
 def _mean(values: list) -> float | None:
@@ -92,7 +124,7 @@ def _write_csv(path: Path, details: list[dict]) -> None:
     with path.open("w", newline="", encoding="utf-8-sig") as handle:
         writer = csv.DictWriter(handle, fieldnames=[
             "id", "expected_document_id", "retrieved_document_ids", "rank",
-            "citation_supported", "refused", "latency_ms",
+            "evidence_coverage", "citation_supported", "refused", "latency_ms",
         ])
         writer.writeheader()
         for item in details:

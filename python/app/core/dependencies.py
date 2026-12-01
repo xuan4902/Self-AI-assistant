@@ -7,8 +7,8 @@ from collections.abc import Iterator
 
 from fastapi import Request
 
-from app.core.security import AuthError, TokenIssuer
 from app.core.container import BackendServices
+from app.core.security import AuthError, TokenIssuer
 
 
 def current_user(request: Request, issuer: TokenIssuer | None = None) -> tuple[str, str]:
@@ -16,7 +16,7 @@ def current_user(request: Request, issuer: TokenIssuer | None = None) -> tuple[s
     authorization = request.headers.get("Authorization", "")
     if not authorization.lower().startswith("bearer ") or not authorization[7:].strip():
         raise AuthError("missing_token", "缺少 Authorization 头")
-    claims = (issuer or request.app.state.issuer).verify(authorization[7:].strip())
+    claims = (issuer or request.app.state.issuer).verify(authorization[7:].strip(), "access")
     return str(claims["sub"]), str(claims.get("username", ""))
 
 
@@ -39,10 +39,20 @@ def get_db(request: Request) -> Iterator:
         yield connection
 
 
-async def parse_body(request: Request) -> dict:
-    """读取 JSON 对象，并把格式错误统一转换为认证错误。"""
+async def parse_body(request: Request, max_bytes: int = 1024 * 1024) -> dict:
+    """读取 JSON 对象，限制请求体大小，并把格式错误统一转换为认证错误。"""
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > max_bytes:
+        raise AuthError("payload_too_large", "请求体过大")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_bytes:
+            raise AuthError("payload_too_large", "请求体过大")
+        chunks.append(chunk)
     try:
-        value = await request.json()
+        value = json.loads(b"".join(chunks))
         if not isinstance(value, dict):
             raise ValueError("request body must be an object")
         return value

@@ -73,6 +73,11 @@ class Neo4jProjector:
                 deleted_at=payload.get("deleted_at"),
             )
 
+    async def verify(self) -> None:
+        """真实执行一次 Cypher，readiness 不再只相信配置。"""
+        async with self.driver.session() as session:
+            await session.run("RETURN 1")
+
     async def close(self) -> None:
         """关闭 Neo4j 驱动。"""
         await self.driver.close()

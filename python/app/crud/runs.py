@@ -9,7 +9,6 @@ from pathlib import Path
 from threading import RLock
 from typing import Any
 
-
 RUN_STATUSES = {"created", "planning", "running", "waiting_approval", "completed", "failed", "cancelled", "timed_out"}
 TERMINAL_STATUSES = {"completed", "failed", "cancelled", "timed_out"}
 
@@ -414,6 +413,14 @@ class PostgresRunRepository:
                 id BIGSERIAL PRIMARY KEY, run_id TEXT NOT NULL, seq INT NOT NULL,
                 event_type TEXT NOT NULL, payload JSONB NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
             connection.execute("CREATE INDEX IF NOT EXISTS agent_run_events_run_idx ON agent_run_events (run_id, seq)")
+            # 历史重复事件先清理，再补唯一约束；序号由 advisory lock 串行化。
+            connection.execute(
+                "DELETE FROM agent_run_events AS older USING agent_run_events AS newer "
+                "WHERE older.run_id=newer.run_id AND older.seq=newer.seq AND older.id<newer.id"
+            )
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS agent_run_events_run_seq_uidx ON agent_run_events (run_id, seq)"
+            )
 
     def create(self, run_id: str, user_id: str, request_id: str = "", plan: dict | None = None) -> None:
         """写入运行中的任务。"""
@@ -492,8 +499,9 @@ class PostgresRunRepository:
         return [{key: value.isoformat() if isinstance(value, datetime) else value for key, value in row.items()} for row in rows]
 
     def record_event(self, run_id: str, event_type: str, payload: dict | None = None, user_id: str = "") -> None:
-        """追加运行事件。"""
+        """追加运行事件；同一 run 的序号用事务级 advisory lock 串行分配。"""
         with self.store.connection() as connection:
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (run_id,))
             seq_row = connection.execute(
                 "SELECT COALESCE(MAX(seq),0)+1 AS seq FROM agent_run_events WHERE run_id=%s", (run_id,),
             ).fetchone()

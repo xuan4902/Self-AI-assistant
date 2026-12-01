@@ -7,6 +7,9 @@ llm:
   # 留空则回落为 model（无行为变化）。
   fast_model: glm-4.7-flash
   temperature: 1.0
+  # 填入供应商单价后才输出 agi_llm_cost_usd_total；0 表示不伪造成本
+  cost_prompt_per_1k: 0.0
+  cost_completion_per_1k: 0.0
 embedding:
   api_url: https://open.bigmodel.cn/api/paas/v4/embeddings
   api_key: "${EMBEDDING_API_KEY}"
@@ -30,11 +33,6 @@ elasticsearch:
     - http://localhost:9200
   username: elastic
   password: changeme
-
-kafka:
-  brokers:
-    - localhost:29092
-  topic: agent-events
 
 #rag策略
 rag:
@@ -96,36 +94,10 @@ neo4j:
   weight: 0.3        # 图检索在 RRF 融合中的权重
   enabled: true      # false 时完全跳过知识图谱
 
-# ===== 沙箱执行（用于输出产物）=====
-sandbox:
-  enabled: true
-  backend: "docker"     # "docker" | "local" | "mock"
-  image: "ubuntu:22.04"
-  timeout_ms: 30000
-  max_output_bytes: 65536
-  memory_limit_mb: 256
-  cpu_percent: 50
-  max_pids: 64
-  network_disabled: true
   readonly_rootfs: true
   # loop 产物根目录（宿主机路径，支持 ~）；每次请求在其下按 {userID}/{taskID} 建子目录，
   # 挂载到沙箱 /workspace，生成的报告/作业等文件会出现在这里（默认桌面）。
   artifact_host_dir: "~/Desktop/agi-saber"
-
-# ===== 命令安全校验 =====
-security:
-  max_command_length: 500
-  allowlist_mode: false  # true = 白名单模式，只允许明确列出的命令
-  allowlist:
-    - "ls"
-    - "cat"
-    - "echo"
-    - "pwd"
-    - "date"
-    - "python3"
-    - "node"
-    - "go"
-    - "java"
 
 # ===== 图运行时（ReAct 并行调度 + 竞速 + Replan）=====
 graph_runtime:

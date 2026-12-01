@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import re
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from threading import RLock
-
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +84,48 @@ class MemoryService:
                 self._preferences[str(user_id)].update(values)
 
     def add_message(self, user_id: str, role: str, content: str) -> None:
-        """记录短期消息，同时提取其中的用户偏好。"""
+        """记录短期消息；只有 user 消息才允许抽取偏好。"""
         self._short[str(user_id)].append({"role": role, "content": content, "created_at": _now()})
         if self.store:
             self.store.save_chat(str(user_id), role, content)
-        self.extract_preference(str(user_id), content)
+        if str(role) == "user":
+            self.extract_preference(str(user_id), content)
+
+    def extract_structured(self, message: str) -> list[dict[str, str]]:
+        """用规则把用户句子拆成事实、偏好和约束；问题句不进入记忆。"""
+        text = str(message).strip()
+        if not text or re.search(r"[?？]|怎么|为什么|如何|吗$", text):
+            return []
+        patterns = [
+            (r"我(?:叫|的名字是|姓名是)\s*([\u4e00-\u9fffA-Za-z0-9_]{1,20})", "fact", "identity"),
+            (r"我(?:在|任职于)\s*([^，。,.!?]{2,30})(?:工作|上班|实习)?", "fact", "employment"),
+            (r"我(?:住在|来自)\s*([^，。,.!?]{2,20})", "fact", "location"),
+            (r"我(?:喜欢|偏好|习惯)\s*([^，。,.!?]{1,30})", "preference", "like"),
+            (r"我(?:不喜欢|讨厌|不要)\s*([^，。,.!?]{1,30})", "constraint", "dislike"),
+            (r"我(?:必须|需要|不能)\s*([^，。,.!?]{1,30})", "constraint", "requirement"),
+        ]
+        result: list[dict[str, str]] = []
+        for pattern, kind, slot in patterns:
+            match = re.search(pattern, text)
+            if match:
+                value = match.group(1).strip(" ，。,.!")
+                if value:
+                    result.append({"type": kind, "slot": slot, "value": value, "content": f"{slot}: {value}"})
+            if len(result) >= 3:
+                break
+        return result
+
+    def remember_user_message(self, user_id: str, message: str, source: str = "chat") -> list[dict]:
+        """从用户消息抽取结构化记忆并入库；没有明确事实时不写长期记忆。"""
+        values = self.extract_structured(message)
+        saved = []
+        for value in values:
+            saved.append(self.store_long_term(
+                str(user_id), value["content"], 0.55, value["type"],
+                tags=[value["slot"]], slot_hint=value["slot"], source=source,
+                confidence=0.7,
+            ))
+        return saved
 
     def save_preference(self, user_id: str, key: str, value: str) -> None:
         """保存非空用户偏好。"""

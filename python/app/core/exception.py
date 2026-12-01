@@ -2,12 +2,12 @@
 
 import logging
 
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
 import psycopg
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from app.core.security import AuthError
-
 
 logger = logging.getLogger(__name__)
 
@@ -22,10 +22,25 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=status,
         )
 
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_error(request: Request, error: RequestValidationError):
+        """把输入校验错误映射为 400；消息过长明确返回 413。"""
+        errors = error.errors()
+        too_large = any(
+            item.get("type") == "string_too_long" and "message" in item.get("loc", ())
+            for item in errors
+        )
+        summary = errors[0].get("msg", "请求参数不合法") if errors else "请求参数不合法"
+        if too_large:
+            return error_response(request, "payload_too_large", "消息长度超过限制", 413)
+        return error_response(request, "invalid_input", summary, 400)
+
     @app.exception_handler(AuthError)
     async def handle_auth_error(request: Request, error: AuthError):
         """把认证错误码映射为 HTTP 状态码。"""
         status = {"invalid_input": 400, "invalid_body": 400,
+                  "payload_too_large": 413, "rate_limited": 429,
+                  "not_found": 404,
                   "user_exists": 409, "invalid_credentials": 401,
                   "missing_token": 401, "invalid_token": 401,
                   "token_expired": 401}.get(error.code, 500)

@@ -5,10 +5,10 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from app.core.container import BackendServices
 from app.core.dependencies import current_user, parse_body
 from app.core.errors import ApprovalRequired, RateLimitExceeded, ToolUnavailable
 from app.core.security import TokenIssuer
-from app.core.container import BackendServices
 from app.services.tool_service import ToolContext, mcp_tool
 
 

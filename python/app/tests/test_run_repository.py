@@ -1,5 +1,6 @@
-from app.crud.runs import MemoryRunRepository
 from datetime import datetime, timedelta, timezone
+
+from app.crud.runs import MemoryRunRepository
 
 
 def test_run_repository_records_owner_and_terminal_state():

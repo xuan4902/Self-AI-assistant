@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 
 from app.services.llm_service import LLMClient
 
-
 logger = logging.getLogger(__name__)
 
 _QUESTION_WORDS = re.compile(r"(请问|请帮我|是什么|有哪些|怎么样|如何|为什么|多少|哪些|是否|能不能|可以吗|吗|呢)")

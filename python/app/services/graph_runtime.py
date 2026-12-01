@@ -10,7 +10,6 @@ from typing import Any, Awaitable, Callable
 
 from app.core.errors import ApprovalRequired, RateLimitExceeded, ToolUnavailable
 
-
 Runner = Callable[[dict[str, Any]], Awaitable[Any]]
 EventSink = Callable[[dict[str, Any]], Any]
 

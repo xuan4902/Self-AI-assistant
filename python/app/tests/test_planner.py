@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from app.services.planner import Plan, PlanStep, PlanValidationError, PlanValidator, Planner
+from app.services.planner import Plan, Planner, PlanStep, PlanValidationError, PlanValidator
 
 
 def test_report_plan_contains_dependent_steps_and_save_key():
@@ -16,6 +16,11 @@ def test_report_plan_contains_dependent_steps_and_save_key():
     assert save.side_effect is True and save.params["idempotency_key"]
     writer = next(step for step in plan.steps if step.id == "writer")
     assert writer.depends_on == ["research"]
+    review = next(step for step in plan.steps if step.id == "review")
+    answer = next(step for step in plan.steps if step.id == "answer")
+    assert review.depends_on == ["writer"]
+    assert answer.depends_on == ["writer", "review"]
+    assert save.depends_on == ["answer"]
 
 
 def test_validator_rejects_cycle_and_side_effect_without_key():

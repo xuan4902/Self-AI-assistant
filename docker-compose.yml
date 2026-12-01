@@ -1,26 +1,44 @@
 services:
   api:
     profiles: ["app"]
-    build: .
+    build:
+      context: .
+      args:
+        PIP_INDEX_URL: "${PIP_INDEX_URL:-https://mirrors.huaweicloud.com/repository/pypi/simple/}"
     ports:
-      - "8090:8090"
+      - "127.0.0.1:8090:8090"
     environment:
       JWT_SECRET: "${JWT_SECRET}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
       EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
       TAVILY_API_KEY: "${TAVILY_API_KEY:-}"
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
+      ELASTIC_PASSWORD: "${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env}"
+      NEO4J_PASSWORD: "${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}"
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"
+      OTEL_EXPORTER_OTLP_ENDPOINT: "${OTEL_EXPORTER_OTLP_ENDPOINT:-}"
     depends_on:
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       milvus:
         condition: service_healthy
       elasticsearch:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
       neo4j:
         condition: service_healthy
+      otel-collector:
+        condition: service_started
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   # ===== Milvus 向量数据库 =====
   etcd:
@@ -39,23 +57,36 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 256M
 
   # MinIO 官方镜像已从 Docker Hub 下架、quay 匿名拉取 401，
   # 改用 S3 兼容的 SeaweedFS 作为 Milvus 对象存储。对外仍是标准 S3 API。
+  # SeaweedFS 4.56：S3 认证使用配置文件；digest 固定，避免 latest 上游变更破坏启动。
   s3:
     container_name: milvus-s3
-    image: chrislusf/seaweedfs:latest
-    command: server -s3 -dir=/data
+    image: chrislusf/seaweedfs:latest@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    command: server -s3 -dir=/data -s3.config=/etc/seaweedfs/s3-config.json
+    configs:
+      - source: s3_config
+        target: /etc/seaweedfs/s3-config.json
     ports:
-      - "9000:8333"   # S3 API
-      - "9333:9333"   # master
+      - "127.0.0.1:9000:8333"   # S3 API
+      - "127.0.0.1:9333:9333"   # master
     volumes:
       - s3_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8333/ >/dev/null || exit 1"]
+      # 启用 S3 认证后根路径返回 403 是正常鉴权行为；分别验证 master 健康和 S3 HTTP 监听。
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9333/cluster/healthz >/dev/null && curl -sS http://127.0.0.1:8333/ >/dev/null || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 512M
 
   milvus:
     container_name: milvus-standalone
@@ -66,8 +97,8 @@ services:
     environment:
       ETCD_ENDPOINTS: etcd:2379
       MINIO_ADDRESS: s3:8333
-      MINIO_ACCESS_KEY_ID: minioadmin
-      MINIO_SECRET_ACCESS_KEY: minioadmin
+      MINIO_ACCESS_KEY_ID: ${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}
+      MINIO_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}
       MINIO_BUCKET_NAME: a-bucket
     volumes:
       - milvus_data:/var/lib/milvus
@@ -78,13 +109,39 @@ services:
       timeout: 10s
       retries: 5
     ports:
-      - "19530:19530"
-      - "9091:9091"
+      - "127.0.0.1:19530:19530"
+      - "127.0.0.1:9091:9091"
     depends_on:
       etcd:
         condition: service_healthy
       s3:
         condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ===== Redis：多实例共享限流 =====
+  redis:
+    container_name: agi-redis
+    image: redis:7.4-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}", "--appendonly", "yes"]
+    # 仅供 Compose 内网 API 使用，不向宿主机暴露，也避开 Windows 保留端口段。
+    expose:
+      - "6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a $$REDIS_PASSWORD ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
 
   # ===== PostgreSQL 关系型数据库 =====
   postgres:
@@ -92,10 +149,10 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: aiagent
-      POSTGRES_PASSWORD: aiagent123
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
       POSTGRES_DB: aiagent
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -103,6 +160,10 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 1G
 
   # ===== Elasticsearch =====
   elasticsearch:
@@ -110,56 +171,35 @@ services:
     image: elasticsearch:8.17.0
     environment:
       - discovery.type=single-node
-      - xpack.security.enabled=false
+      - xpack.security.enabled=true
+      - xpack.security.http.ssl.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - ELASTIC_PASSWORD=${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD in .env}
       - ES_JAVA_OPTS=-Xms512m -Xmx512m
     ports:
-      - "9200:9200"
+      - "127.0.0.1:9200:9200"
     volumes:
       - es_data:/usr/share/elasticsearch/data
+    deploy:
+      resources:
+        limits:
+          memory: 1G
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:9200/_cluster/health || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -u elastic:$$ELASTIC_PASSWORD http://localhost:9200/_cluster/health || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 10
       start_period: 30s
 
-  # ===== Kafka (KRaft 无 Zookeeper) =====
-  kafka:
-    container_name: kafka
-    image: confluentinc/cp-kafka:7.8.0
-    ports:
-      - "9092:9092"
-      - "29092:29092"
-    environment:
-      KAFKA_PROCESS_ROLES: broker,controller
-      KAFKA_NODE_ID: 1
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,PLAINTEXT_HOST://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
-      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
-    volumes:
-      - kafka_data:/var/lib/kafka/data
-    healthcheck:
-      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:9092 --list || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 30s
-
-  # ===== Neo4j 图数据库（知识图谱 + 图记忆共享）=====
+  # ===== Neo4j 图数据库（记忆节点投影，不宣称图检索）=====
   neo4j:
     container_name: neo4j
     image: neo4j:5.15-community
     ports:
-      - "7474:7474"   # Web UI
-      - "7687:7687"   # Bolt 协议
+      - "127.0.0.1:7474:7474"   # Web UI
+      - "127.0.0.1:7687:7687"   # Bolt 协议
     environment:
-      NEO4J_AUTH: neo4j/password123
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}"
       NEO4J_PLUGINS: '["apoc"]'
       NEO4J_dbms_security_procedures_unrestricted: apoc.*
     volumes:
@@ -171,6 +211,43 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  # ===== OpenTelemetry Collector：接收真实 OTLP/HTTP span，本地用 debug exporter 验证 =====
+  otel-collector:
+    container_name: agi-otel-collector
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./config/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:13133:13133"
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+configs:
+  s3_config:
+    content: |
+      {
+        "identities": [
+          {
+            "name": "agi",
+            "credentials": [
+              {
+                "accessKey": "${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}",
+                "secretKey": "${S3_SECRET_KEY:?set S3_SECRET_KEY in .env}"
+              }
+            ],
+            "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+          }
+        ]
+      }
 
 volumes:
   etcd_data:
@@ -178,6 +255,6 @@ volumes:
   milvus_data:
   pg_data:
   es_data:
-  kafka_data:
+  redis_data:
   neo4j_data:
   neo4j_logs:

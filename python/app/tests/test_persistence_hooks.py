@@ -1,5 +1,5 @@
-from app.services.memory_service import MemoryService
 from app.crud.store import PostgresStore
+from app.services.memory_service import MemoryService
 from app.services.rag_service import RAGEngine
 from app.services.skill_service import SkillService
 

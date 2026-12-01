@@ -3,11 +3,13 @@ import { defineStore } from 'pinia'
 import { apiFetch } from '../api/client'
 
 const TOKEN_KEY = 'agi_auth_token'
+const REFRESH_KEY = 'agi_auth_refresh'
 const USER_KEY = 'agi_auth_user'
 
 export const useAuth = defineStore('auth', {
   state: () => ({
     token: localStorage.getItem(TOKEN_KEY) || '',
+    refreshToken: localStorage.getItem(REFRESH_KEY) || '',
     username: localStorage.getItem(USER_KEY) || '',
     mode: 'login', // 'login' | 'register'
     error: '',
@@ -23,6 +25,7 @@ export const useAuth = defineStore('auth', {
     hideOverlay() { this.overlay = false; this.error = '' },
     persist() {
       localStorage.setItem(TOKEN_KEY, this.token)
+      localStorage.setItem(REFRESH_KEY, this.refreshToken)
       localStorage.setItem(USER_KEY, this.username)
     },
     async submit(username, password) {
@@ -39,6 +42,7 @@ export const useAuth = defineStore('auth', {
         const data = await resp.json()
         if (!resp.ok) { this.error = data.error || '操作失败'; return false }
         this.token = data.token
+        this.refreshToken = data.refresh_token || ''
         this.username = data.username
         this.persist()
         this.hideOverlay()
@@ -51,9 +55,19 @@ export const useAuth = defineStore('auth', {
       }
     },
     logout() {
+      // 先异步撤销 refresh 会话，失败也不阻止本地清理。
+      const refresh = localStorage.getItem(REFRESH_KEY) || this.refreshToken
+      if (refresh) {
+        fetch((import.meta.env.VITE_API_BASE || '') + '/api/auth/revoke', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ refresh_token: refresh }),
+        }).catch(() => {})
+      }
       this.token = ''
+      this.refreshToken = ''
       this.username = ''
       localStorage.removeItem(TOKEN_KEY)
+      localStorage.removeItem(REFRESH_KEY)
       localStorage.removeItem(USER_KEY)
       this.showOverlay()
     },

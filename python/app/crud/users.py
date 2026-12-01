@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import psycopg
 import sqlite3
 from pathlib import Path
+
+import psycopg
 from psycopg.conninfo import make_conninfo
 from psycopg.errors import UniqueViolation
 
@@ -41,6 +42,8 @@ class PostgresUserRepository:
                 ).fetchone()
         except UniqueViolation as error:
             raise AuthError("user_exists", "用户名已存在") from error
+        if row is None:
+            raise RuntimeError("PostgreSQL INSERT RETURNING 未返回用户记录")
         return User(id=row[0], username=row[1], password_hash=row[2])
 
     def find_by_username(self, username: str) -> User | None:
@@ -79,6 +82,8 @@ class SQLiteUserRepository:
         try:
             with sqlite3.connect(self.path) as connection:
                 cursor = connection.execute("INSERT INTO users (username,password_hash) VALUES (?,?)", (username, password_hash))
+                if cursor.lastrowid is None:
+                    raise RuntimeError("SQLite 插入用户后未返回 rowid")
                 return User(int(cursor.lastrowid), username, password_hash)
         except sqlite3.IntegrityError as error:
             raise AuthError("user_exists", "用户名已存在") from error

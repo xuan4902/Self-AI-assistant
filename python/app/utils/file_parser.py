@@ -12,13 +12,20 @@ def parse_upload(filename: str, raw: bytes) -> tuple[str, str, int, bool]:
     return text, parser, pages, needs_ocr
 
 
-def parse_pages(filename: str, raw: bytes) -> tuple[str, str, int, bool, list[int]]:
+def parse_pages(filename: str, raw: bytes, max_pages: int = 200,
+                max_bytes: int = 20 * 1024 * 1024) -> tuple[str, str, int, bool, list[int]]:
     """返回正文、解析器、页数、OCR 提示和累计页结束偏移。"""
+    if len(raw) > max_bytes:
+        raise ValueError("file is too large")
     if Path(filename).suffix.lower() == ".pdf":
         try:
             from pypdf import PdfReader
             reader = PdfReader(BytesIO(raw))
+            if len(reader.pages) > max_pages:
+                raise ValueError(f"PDF pages exceed limit: {len(reader.pages)} > {max_pages}")
             page_texts = [page.extract_text() or "" for page in reader.pages]
+        except ValueError:
+            raise
         except Exception:
             return "", "pdf", 0, True, []
         text = "\n\n".join(page_texts).strip()

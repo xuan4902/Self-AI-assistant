@@ -2,13 +2,13 @@
 
 FastAPI 后端，沿用 `/api/*` 契约。代码按 `api / schemas / services / crud / core` 分层，A/B/C/D 的架构、模块清单与排期见 `../docs/implementation/abcd-roadmap.md`。
 
-## 1. Windows 本地开发（Python 3.13 已验证）
+## 1. Windows 本地开发（Python 3.12+）
 
 在仓库根目录打开 PowerShell：
 
 ```powershell
 cd python
-py -3.13 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -e ".[test]"
 ```
@@ -47,7 +47,7 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 | `LLM_API_KEY` | 可选 | 未配置时使用 Mock 回答 |
 | `EMBEDDING_API_KEY` | 可选 | 向量检索与 Milvus 投影需要 |
 | `TAVILY_API_KEY` | 可选 | `search_web` 真实搜索需要 |
-| `GITHUB_TOKEN` | 可选 | Skill 广场提高 GitHub 配额 |
+| `GITHUB_TOKEN` | 可选 | 预留；当前 Skill 只有 7 个内置模板，没有 GitHub 抓取 |
 
 配置里的 `${VAR}` 会在启动时展开；非法端口、`chunk_overlap >= chunk_size`、负数重试等会在启动期直接报错。
 
@@ -60,21 +60,31 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 ## 4. 测试与评估
 
 ```powershell
-# 全量测试（当前 105 passed）
+# 全量测试（当前 118 passed, 1 skipped；集成测试需 Docker）
 .\.venv\Scripts\python.exe -m pytest -q
 
-# RAG：18 条合成样例
+# RAG：204 条模板冻结集
 .\.venv\Scripts\python.exe -m app.evaluation.rag `
-  --dataset evaluation/rag_cases.json `
-  --out evaluation/results/local-baseline.json
+  --dataset evaluation/rag_cases_v2.json `
+  --out ..\.data\eval\rag_v2_baseline.json --top-k 3
 
 # 开启改写 / 精排消融
-.\.venv\Scripts\python.exe -m app.evaluation.rag `
-  --dataset evaluation/rag_cases.json `
-  --out evaluation/results/local-raw.json
+.\.venv\Scripts\python.exe -m app.evaluation.rag --rewrite `
+  --dataset evaluation/rag_cases_v2.json `
+  --out ..\.data\eval\rag_v2_rewrite.json --top-k 3
 .\.venv\Scripts\python.exe -m app.evaluation.rag --rewrite --rerank `
-  --dataset evaluation/rag_cases.json `
-  --out evaluation/results/local-rewrite-rerank.json
+  --dataset evaluation/rag_cases_v2.json `
+  --out ..\.data\eval\rag_v2_both.json --top-k 3
+
+# PostgreSQL 集成测试（当前 1 passed；RAG outbox 原子性 + 事件序号）
+$env:RUN_INTEGRATION='1'
+.\.venv\Scripts\python.exe -m pytest -q app/tests/test_integration_postgres.py
+
+# 全量质量门禁（当前 mypy 0 errors，覆盖率 77.27%）
+.\.venv\Scripts\python.exe -m mypy app --ignore-missing-imports --no-error-summary
+.\.venv\Scripts\python.exe -m ruff check app evaluation
+.\.venv\Scripts\python.exe -m pytest -q --cov=app --cov-report=term --cov-fail-under=70
+.\.venv\Scripts\python.exe -m pip_audit .
 
 # Agent：10 条确定性样例
 .\.venv\Scripts\python.exe -m app.evaluation.agent `
@@ -82,11 +92,11 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
   --out evaluation/results/agent-baseline.json
 ```
 
-输出 JSON + CSV，含数据集 SHA256、阶段配置和逐题明细。合成数据集上的 1.0 只证明评估链路可用，不能当作业务准确率；真实指标必须用外部模型/索引和更大的冻结数据集重新测量。
+输出 JSON + CSV，含数据集 SHA256、阶段配置和逐题明细。`rag_cases_v2.json` 是 204 条模板生成冻结集，不是人工标注集；基线 MRR 0.8242、nDCG 0.8685，`+hybrid` 因没有 embedding key 未运行，不能仅凭 ES/Milvus 容器在线就宣称混合检索有效。引用支撑率只在数据集带 `answer/citations` 标注时计算，无标注返回 `None`。
 
 ## 5. 关键接口
 
-公开：`POST /api/auth/register`、`POST /api/auth/login`、`GET /healthz`、`GET /readyz`、`GET /metrics`。
+公开：`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/refresh`、`POST /api/auth/revoke`、`GET /healthz`、`GET /readyz`、`GET /metrics`。
 
 需要 `Authorization: Bearer <token>`：
 
@@ -121,8 +131,8 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 
 ## 7. 当前限制
 
-- 已在 Docker Compose 中连通 PostgreSQL/Milvus/ES/Neo4j 并完成读写探针；但无 embedding key，Milvus 记忆投影与真实混合检索尚未产生业务数据。
-- 单进程限流与进程内指标不适用于多实例；多实例需要 Redis 与集中观测。
+- 已在 Docker Compose 中连通 PostgreSQL/Milvus/ES/Neo4j/Redis/SeaweedFS S3 并完成读写探针；但无 embedding key，真实向量召回和混合检索消融尚未运行。
+- 限流已支持 Redis 原子滑动窗口，多实例事件序号、幂等和 outbox 也有数据库约束；但尚未做多副本压力测试。
 - 文档写入幂等依赖“已完成步骤跳过”，尚未接入文档库自身幂等键。
 - 真实模型下的改写、精排、生成和引用忠实度尚未测量。
 

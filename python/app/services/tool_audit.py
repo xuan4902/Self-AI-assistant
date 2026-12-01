@@ -44,8 +44,12 @@ class ToolAuditStore:
                 status TEXT NOT NULL DEFAULT 'pending', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 decided_at TIMESTAMPTZ)""")
             connection.execute("""CREATE TABLE IF NOT EXISTS tool_idempotency (
-                idempotency_key TEXT PRIMARY KEY, user_id TEXT NOT NULL, tool_name TEXT NOT NULL,
-                result JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""")
+                user_id TEXT NOT NULL, idempotency_key TEXT NOT NULL, tool_name TEXT NOT NULL,
+                result JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (user_id, idempotency_key))""")
+            # 旧版本主键只有 idempotency_key，会跨用户互相覆盖；迁移到联合主键。
+            connection.execute("ALTER TABLE tool_idempotency DROP CONSTRAINT IF EXISTS tool_idempotency_pkey")
+            connection.execute("ALTER TABLE tool_idempotency ADD PRIMARY KEY (user_id, idempotency_key)")
 
     def record(self, *, user_id: str, tool_name: str, status: str, request_id: str = "",
                run_id: str = "", error_class: str = "", params_digest: str = "",
@@ -161,7 +165,7 @@ class ToolAuditStore:
             with self.store.connection() as connection:
                 connection.execute(
                     "INSERT INTO tool_idempotency (idempotency_key,user_id,tool_name,result) VALUES (%s,%s,%s,%s::jsonb) "
-                    "ON CONFLICT (idempotency_key) DO NOTHING",
+                    "ON CONFLICT (user_id, idempotency_key) DO NOTHING",
                     (key, str(user_id), tool_name, json.dumps(result, ensure_ascii=False, default=str)),
                 )
             return

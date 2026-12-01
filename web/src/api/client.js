@@ -2,18 +2,49 @@
 // 开发期 BASE 为空走 vite proxy；生产可用 VITE_API_BASE 直连后端。
 
 const BASE = import.meta.env.VITE_API_BASE || ''
+const TOKEN_KEY = 'agi_auth_token'
+const REFRESH_KEY = 'agi_auth_refresh'
 
 let unauthorizedHandler = null
+let refreshPromise = null
 export function setUnauthorizedHandler(fn) { unauthorizedHandler = fn }
 
-export function getToken() { return localStorage.getItem('agi_auth_token') || '' }
+export function getToken() { return localStorage.getItem(TOKEN_KEY) || '' }
+export function getRefreshToken() { return localStorage.getItem(REFRESH_KEY) || '' }
+
+async function refreshAccessToken() {
+  const refresh = getRefreshToken()
+  if (!refresh) return ''
+  if (!refreshPromise) {
+    refreshPromise = fetch(BASE + '/api/auth/refresh', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refresh_token: refresh }),
+    }).then(async (resp) => {
+      if (!resp.ok) return ''
+      const data = await resp.json()
+      localStorage.setItem(TOKEN_KEY, data.token)
+      localStorage.setItem(REFRESH_KEY, data.refresh_token || '')
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('agi-token-refreshed', { detail: data }))
+      }
+      return data.token
+    }).catch(() => '').finally(() => { refreshPromise = null })
+  }
+  return refreshPromise
+}
+
+async function send(path, options, token) {
+  const headers = new Headers(options.headers || {})
+  if (token) headers.set('Authorization', 'Bearer ' + token)
+  return fetch(BASE + path, { ...options, headers })
+}
 
 export async function apiFetch(path, options = {}) {
-  const headers = new Headers(options.headers || {})
-  const tok = getToken()
-  if (tok) headers.set('Authorization', 'Bearer ' + tok)
-  options.headers = headers
-  const resp = await fetch(BASE + path, options)
+  let resp = await send(path, options, getToken())
+  if (resp.status === 401 && getRefreshToken() && !path.startsWith('/api/auth/')) {
+    const token = await refreshAccessToken()
+    if (token) resp = await send(path, options, token)
+  }
   if (resp.status === 401) {
     if (unauthorizedHandler) unauthorizedHandler()
     throw new Error('unauthorized')

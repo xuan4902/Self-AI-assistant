@@ -1,9 +1,10 @@
 """集中注册第一版对话、RAG 和 Agent 路由。"""
 
 from fastapi import FastAPI
+
+from app.api.v1 import agent, chat, rag
 from app.core.container import BackendServices
 from app.core.security import TokenIssuer
-from app.api.v1 import chat, rag, agent
 
 
 def register_business_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices) -> None:

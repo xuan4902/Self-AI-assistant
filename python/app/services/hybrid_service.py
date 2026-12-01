@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 
 import httpx
+
+logger = logging.getLogger(__name__)
+
+
+class EmbeddingDimensionError(ValueError):
+    """embedding 实际维度与 Milvus 集合维度不一致。"""
 
 
 class EmbeddingClient:
@@ -19,7 +26,7 @@ class EmbeddingClient:
         return bool(self.api_url and self.api_key and self.api_key != "." and self.model)
 
     def embed(self, text: str) -> list[float]:
-        """请求文本向量；未配置服务时返回空列表。"""
+        """请求单条文本向量；未配置服务时返回空列表。"""
         if not self.available:
             return []
         response = httpx.post(
@@ -29,24 +36,63 @@ class EmbeddingClient:
         response.raise_for_status()
         return [float(value) for value in response.json()["data"][0]["embedding"]]
 
+    def embed_many(self, texts: list[str]) -> list[list[float]]:
+        """一次请求多条文本向量，避免逐块 HTTP 把 P95 拉爆。"""
+        if not texts:
+            return []
+        if not self.available:
+            return [[] for _ in texts]
+        response = httpx.post(
+            self.api_url, headers={"Authorization": f"Bearer {self.api_key}"},
+            json={"model": self.model, "input": texts}, timeout=60,
+        )
+        response.raise_for_status()
+        payload = response.json()["data"]
+        ordered = sorted(payload, key=lambda item: int(item.get("index", 0)))
+        vectors = [[float(value) for value in item["embedding"]] for item in ordered]
+        if len(vectors) != len(texts):
+            raise ValueError(f"embedding response count mismatch: {len(vectors)} != {len(texts)}")
+        return vectors
+
 
 class HybridIndex:
     """独立管理两类索引，任一后端故障都不阻断另一条检索链路。"""
-    def __init__(self, elastic=None, milvus=None, embedding: EmbeddingClient | None = None, dimension: int = 2048) -> None:
+    def __init__(self, elastic=None, milvus=None, embedding: EmbeddingClient | None = None,
+                 dimension: int = 2048, rrf_k: int = 60, probe_dimension: bool = True) -> None:
         """绑定检索后端，并按需创建索引集合。"""
         self.elastic, self.milvus, self.embedding, self.dimension = elastic, milvus, embedding, dimension
+        self.rrf_k = max(1, int(rrf_k))
+        self.vector_ready = False
         if self.elastic and not self.elastic.indices.exists(index="rag_chunks"):
             self.elastic.indices.create(index="rag_chunks", settings={"number_of_replicas": 0}, mappings={"properties": {
                 "doc_hash": {"type": "keyword"}, "chunk_idx": {"type": "integer"},
                 "content": {"type": "text"}, "parent_content": {"type": "text", "index": False},
                 "document_id": {"type": "keyword"}, "version_id": {"type": "keyword"},
-                "user_id": {"type": "keyword"},
+                "user_id": {"type": "keyword"}, "page": {"type": "integer"},
+                "start_offset": {"type": "integer"},
             }})
-        if self.milvus and self.embedding and self.embedding.available and not self.milvus.has_collection("rag_chunks"):
+        if self.milvus and self.embedding and self.embedding.available:
+            self._ensure_vector_collection(probe_dimension)
+        elif self.milvus:
+            logger.warning("Milvus 已连接但未配置 embedding，向量检索不会启用")
+
+    def _ensure_vector_collection(self, probe_dimension: bool) -> None:
+        """创建集合前先探测 embedding 维度；不匹配直接失败，避免静默丢向量。"""
+        embedding = self.embedding
+        if embedding is None:
+            return
+        if probe_dimension:
+            probe = embedding.embed("dimension-probe")
+            if len(probe) != self.dimension:
+                raise EmbeddingDimensionError(
+                    f"embedding dimension {len(probe)} != configured rag_milvus_dim {self.dimension}"
+                )
+        if not self.milvus.has_collection("rag_chunks"):
             self.milvus.create_collection(
-                collection_name="rag_chunks", dimension=dimension, primary_field_name="id",
+                collection_name="rag_chunks", dimension=self.dimension, primary_field_name="id",
                 id_type="string", vector_field_name="vector", enable_dynamic_field=True,
             )
+        self.vector_ready = True
 
     @classmethod
     def connect(cls, settings) -> "HybridIndex | None":
@@ -61,7 +107,7 @@ class HybridIndex:
                 if candidate.ping():
                     elastic = candidate
         except Exception:
-            pass
+            logger.warning("Elasticsearch 连接失败", exc_info=True)
         milvus_cfg = _section(settings, "milvus")
         try:
             from pymilvus import MilvusClient
@@ -69,98 +115,137 @@ class HybridIndex:
             candidate.list_collections()
             milvus = candidate
         except Exception:
-            pass
+            logger.warning("Milvus 连接失败", exc_info=True)
         if not elastic and not milvus:
             return None
         embedding_cfg = _section(settings, "embedding")
         embedding = EmbeddingClient(str(embedding_cfg.get("api_url", "")), str(embedding_cfg.get("api_key", "")), str(embedding_cfg.get("model", "")))
-        dimension = int(_section(settings, "rag").get("rag_milvus_dim", 2048))
+        rag_cfg = _section(settings, "rag")
+        dimension = int(rag_cfg.get("rag_milvus_dim", 2048))
+        rrf_k = int(rag_cfg.get("rrf_constant_k", 60))
         try:
-            return cls(elastic, milvus, embedding, dimension)
+            return cls(elastic, milvus, embedding, dimension, rrf_k)
+        except EmbeddingDimensionError:
+            # 维度错误是配置错误，必须让启动失败，而不是静默退化成 BM25。
+            raise
         except Exception:
-            return cls(elastic=elastic)
+            logger.exception("混合索引初始化失败，保留已连接的关键词索引")
+            return cls(elastic=elastic, rrf_k=rrf_k)
 
     @property
     def status(self) -> dict[str, str]:
-        """返回两个检索后端的连接状态。"""
-        return {"elasticsearch": "connected" if self.elastic else "disconnected", "milvus": "connected" if self.milvus else "disconnected"}
+        """返回后端连接状态和向量可用性，避免把 connected 当成可用。"""
+        return {
+            "elasticsearch": "connected" if self.elastic else "disconnected",
+            "milvus": "connected" if self.milvus else "disconnected",
+            "vector": "ready" if self.vector_ready else "unavailable",
+        }
 
     def index(self, doc_hash: str, rows: list[dict]) -> None:
-        """将同一批分块分别写入关键词索引和向量索引。"""
-        vectors = []
+        """将同一批分块写入关键词索引和向量索引；任一失败向上抛出供 outbox 重试。"""
+        if not rows:
+            return
+        errors: list[str] = []
         for row in rows:
             identifier = hashlib.sha256(f"{doc_hash}:{row['chunk_idx']}".encode()).hexdigest()
             payload = dict(row, doc_hash=doc_hash)
             if self.elastic:
                 try:
                     self.elastic.index(index="rag_chunks", id=identifier, document=payload, refresh=False)
-                except Exception:
-                    pass
-            if self.milvus and self.embedding and self.embedding.available:
-                try:
-                    vector = self.embedding.embed(row["content"])
-                    if len(vector) == self.dimension:
-                        vectors.append(dict(payload, id=identifier, vector=vector))
-                except Exception:
-                    pass
-        if vectors:
+                except Exception as error:
+                    errors.append(f"elasticsearch: {error}")
+        if self.milvus and self.vector_ready:
             try:
-                self.milvus.upsert(collection_name="rag_chunks", data=vectors)
-            except Exception:
-                pass
+                embedding = self.embedding
+                if embedding is None:
+                    raise RuntimeError("embedding client is not configured")
+                vectors = embedding.embed_many([str(row["content"]) for row in rows])
+                points = []
+                for row, vector in zip(rows, vectors):
+                    if len(vector) != self.dimension:
+                        raise EmbeddingDimensionError(
+                            f"embedding dimension {len(vector)} != configured {self.dimension}"
+                        )
+                    identifier = hashlib.sha256(f"{doc_hash}:{row['chunk_idx']}".encode()).hexdigest()
+                    points.append(dict(row, doc_hash=doc_hash, id=identifier, vector=vector))
+                if points:
+                    self.milvus.upsert(collection_name="rag_chunks", data=points)
+            except Exception as error:
+                errors.append(f"milvus: {error}")
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
     def search(self, query: str, top_k: int, user_id: str | None = None) -> list[dict]:
         """分别召回候选，再用倒数排名融合合并不同评分尺度。"""
+        channels = self.search_channels(query, top_k, user_id)
+        return self.fuse(channels, top_k)
+
+    def search_channels(self, query: str, top_k: int, user_id: str | None = None) -> list[list[dict]]:
+        """返回每个后端的原始排名列表，供上层统一做 RRF，避免尺度混排。"""
         ranked: list[list[dict]] = []
         if self.elastic:
             try:
-                search_query = {"match": {"content": query}}
+                search_query: dict = {"match": {"content": query}}
                 if user_id is not None:
                     search_query = {"bool": {"must": [search_query], "filter": [{"term": {"user_id": str(user_id)}}]}}
                 response = self.elastic.search(index="rag_chunks", size=top_k * 2, query=search_query)
                 ranked.append([{
                     "id": hit["_id"],
                     "content": hit["_source"].get("parent_content") or hit["_source"]["content"],
-                    **{key: hit["_source"].get(key, "") for key in ("doc_hash", "chunk_idx", "document_id", "version_id", "section", "user_id")},
+                    **{key: hit["_source"].get(key, "") for key in
+                       ("doc_hash", "chunk_idx", "document_id", "version_id", "section", "user_id", "page", "start_offset")},
                 } for hit in response["hits"]["hits"]])
             except Exception:
-                pass
-        if self.milvus and self.embedding and self.embedding.available:
+                logger.warning("Elasticsearch 检索失败，继续使用其他通道", exc_info=True)
+        if self.milvus and self.vector_ready:
             try:
-                vector = self.embedding.embed(query)
+                embedding = self.embedding
+                if embedding is None:
+                    raise RuntimeError("embedding client is not configured")
+                vector = embedding.embed(query)
                 expression = "" if user_id is None else f'user_id == "{str(user_id).replace(chr(34), "")}"'
                 hits = self.milvus.search("rag_chunks", [vector], limit=top_k * 2,
                                           filter=expression,
-                                          output_fields=["content", "parent_content", "doc_hash", "chunk_idx", "document_id", "version_id", "section", "user_id"])[0]
+                                          output_fields=["content", "parent_content", "doc_hash", "chunk_idx",
+                                                         "document_id", "version_id", "section", "user_id",
+                                                         "page", "start_offset"])[0]
                 ranked.append([{
                     "id": hit["id"],
                     "content": hit.get("entity", {}).get("parent_content") or hit.get("entity", {}).get("content", ""),
-                    **{key: hit.get("entity", {}).get(key, "") for key in ("doc_hash", "chunk_idx", "document_id", "version_id", "section", "user_id")},
+                    **{key: hit.get("entity", {}).get(key, "") for key in
+                       ("doc_hash", "chunk_idx", "document_id", "version_id", "section", "user_id", "page", "start_offset")},
                 } for hit in hits])
             except Exception:
-                pass
-        # 两个后端的原始分数不可直接相加，按排名融合更稳定。
+                logger.warning("Milvus 检索失败，继续使用其他通道", exc_info=True)
+        return ranked
+
+    def fuse(self, channels: list[list[dict]], top_k: int) -> list[dict]:
+        """对多通道排名做 RRF；只在排名层融合，不比较后端原始分数。"""
         scores: dict[str, dict] = {}
-        for source in ranked:
+        for source in channels:
             for rank, item in enumerate(source):
-                key = item["content"]
-                if not key:
+                key = f"{item.get('doc_hash', '')}:{item.get('chunk_idx', item.get('id', ''))}"
+                if not key or key == ":":
                     continue
-                scores.setdefault(key, {**item, "score": 0.0})["score"] += 1.0 / (60 + rank + 1)
+                entry = scores.setdefault(key, {**item, "score": 0.0})
+                entry["score"] += 1.0 / (self.rrf_k + rank + 1)
         return sorted(scores.values(), key=lambda item: item["score"], reverse=True)[:top_k]
 
     def delete(self, doc_hash: str) -> None:
-        """从可用后端删除指定文档的索引。"""
+        """从可用后端删除指定文档的索引；失败向上抛出供重试。"""
+        errors: list[str] = []
         if self.elastic:
             try:
                 self.elastic.delete_by_query(index="rag_chunks", query={"term": {"doc_hash": doc_hash}}, refresh=True)
-            except Exception:
-                pass
+            except Exception as error:
+                errors.append(f"elasticsearch: {error}")
         if self.milvus:
             try:
                 self.milvus.delete(collection_name="rag_chunks", filter=f'doc_hash == "{doc_hash}"')
-            except Exception:
-                pass
+            except Exception as error:
+                errors.append(f"milvus: {error}")
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
 
 def _section(settings, name: str) -> dict:

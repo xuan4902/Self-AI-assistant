@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
+
+from app.core.container import BackendServices
 from app.core.dependencies import current_user, parse_body
 from app.core.security import TokenIssuer
-from app.core.container import BackendServices
-from app.utils.file_parser import parse_pages as _parse_pages
 from app.schemas.rag import DeleteDocumentRequest, IngestDocumentRequest
+from app.utils.file_parser import parse_pages as _parse_pages
 
 
 def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices) -> None:
@@ -18,22 +22,45 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
 
     @app.post("/api/upload")
     async def upload(request: Request):
-        """解析上传内容并写入 RAG 索引。"""
+        """解析上传内容并写入 RAG 索引；超限在业务层之前直接拒绝。"""
         user_id, _ = user(request)
+        limits = services.settings.upload
         content_type = request.headers.get("content-type", "")
         filename, parser, pages, needs_ocr = "upload.txt", "text", 0, False
         page_offsets: list[int] = []
         if content_type.lower().startswith("multipart/form-data"):
-            form = await request.form()
+            # 先看 Content-Length，避免把超大 multipart 先落盘再拒绝。
+            length = request.headers.get("content-length", "")
+            if length.isdigit() and int(length) > limits.max_bytes + 1024 * 1024:
+                return PlainTextResponse("file is too large", status_code=413)
+            form = await request.form(max_files=1, max_fields=1)
             uploaded = form.get("file")
             if uploaded is None:
                 return PlainTextResponse("file is required", status_code=400)
             filename = getattr(uploaded, "filename", "upload.txt") or "upload.txt"
-            raw = await uploaded.read()
-            text, parser, pages, needs_ocr, page_offsets = _parse_pages(filename, raw)
+            suffix = Path(filename).suffix.lower()
+            if suffix not in set(limits.allowed_suffixes):
+                return PlainTextResponse("unsupported file type", status_code=400)
+            mime = str(getattr(uploaded, "content_type", "") or "").lower()
+            if mime and mime not in set(limits.allowed_content_types):
+                return PlainTextResponse("unsupported MIME type", status_code=400)
+            raw = await _read_limited(uploaded, limits.max_bytes)
+            if raw is None:
+                return PlainTextResponse("file is too large", status_code=413)
+            try:
+                text, parser, pages, needs_ocr, page_offsets = await asyncio.wait_for(
+                    asyncio.to_thread(_parse_pages, filename, raw, limits.max_pages, limits.max_bytes),
+                    timeout=limits.parse_timeout_seconds,
+                )
+            except TimeoutError:
+                return PlainTextResponse("file parsing timed out", status_code=400)
+            except ValueError as error:
+                return PlainTextResponse(str(error), status_code=413)
         else:
             data = await body(request)
             text = str(data.get("content", ""))
+            if len(text.encode("utf-8")) > limits.max_bytes:
+                return PlainTextResponse("file is too large", status_code=413)
         if not text.strip() and not needs_ocr:
             return PlainTextResponse("document content is empty", status_code=400)
         if needs_ocr:
@@ -107,3 +134,18 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
             return services.documents.ingest(document_id, payload.version_id).to_dict()
         except (KeyError, RuntimeError, ValueError) as error:
             return PlainTextResponse(str(error), status_code=400)
+
+
+async def _read_limited(uploaded, max_bytes: int) -> bytes | None:
+    """按块流式读取上传文件，超过上限立即停止，避免一次性吃满内存。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await uploaded.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)

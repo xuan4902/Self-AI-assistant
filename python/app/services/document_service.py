@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import secrets
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from app.services.rag_service import IngestResult, RAGEngine
 
@@ -38,6 +40,7 @@ class DocumentLibrary:
         index = self._load_index()
         document_id = str(request.get("document_id", "")).strip()
         created = not document_id
+        document: dict[str, Any]
         if created:
             document_id = _id("doc")
             now = _now()
@@ -51,9 +54,10 @@ class DocumentLibrary:
             }
             index.append(document)
         else:
-            document = next((item for item in index if item["id"] == document_id), None)
-            if document is None:
+            found = next((item for item in index if item["id"] == document_id), None)
+            if found is None:
                 raise KeyError(f"document not found: {document_id}")
+            document = found
         version_id = _id("ver")
         version = {
             "id": version_id, "document_id": document_id,
@@ -115,15 +119,16 @@ class DocumentLibrary:
             "page_offsets": (version.get("metadata") or {}).get("page_offsets", []),
         })
 
-    def _load_index(self) -> list[dict]:
-        """读取本地文档索引；文件不存在时返回空列表。"""
+    def _load_index(self) -> builtins.list[dict[str, Any]]:
+        """读取本地文档索引；文件不存在或结构异常时返回空列表。"""
         path = self.base_dir / "index.json"
         if not path.exists():
             return []
         data = json.loads(path.read_text(encoding="utf-8"))
-        return data.get("documents", [])
+        documents = data.get("documents", [])
+        return documents if isinstance(documents, list) else []
 
-    def _save_index(self, documents: list[dict]) -> None:
+    def _save_index(self, documents: builtins.list[dict[str, Any]]) -> None:
         """通过临时文件原子替换文档索引。"""
         path = self.base_dir / "index.json"
         temp = path.with_suffix(".tmp")

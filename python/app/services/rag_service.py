@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import bisect
 import hashlib
 import math
 import re
 from dataclasses import asdict, dataclass, field
+from time import perf_counter
 from typing import Callable, Iterable
 
+from app.core.metrics import METRICS
 from app.services.rag_stages import Candidate, QueryRewriter, Reranker
 
 
@@ -94,8 +97,11 @@ class RAGEngine:
         hybrid=None,
         rewriter: QueryRewriter | None = None,
         reranker: Reranker | None = None,
+        local_fallback_max_chunks: int = 2000,
+        min_score: float = 0.03,
+        rrf_k: int = 60,
     ) -> None:
-        """初始化本地索引，并从持久化层恢复分块。"""
+        """初始化本地索引；外部索引可用时不再启动全量加载。"""
         # 子块用于检索，父块用于回填上下文，避免只把零散句子交给模型。
         self.child_splitter = TextSplitter(chunk_size, min(chunk_overlap, chunk_size - 1))
         parent_size = max(600, chunk_size * 4)
@@ -106,39 +112,69 @@ class RAGEngine:
         self.hybrid = hybrid
         self.rewriter = rewriter
         self.reranker = reranker
+        self.min_score = max(0.0, float(min_score))
+        self.rrf_k = max(1, int(rrf_k))
+        self.local_fallback_max_chunks = max(1, int(local_fallback_max_chunks))
         self._chunks: list[_IndexedChunk] = []
-        if self.store:
-            for row in self.store.load_rag_chunks():
-                self._chunks.append(_IndexedChunk(
-                    str(row["doc_hash"]), Chunk(int(row["chunk_idx"]), str(row["content"]), int(row.get("start_offset") or 0)),
-                    str(row.get("parent_content") or row["content"]),
-                    str(row.get("document_id") or ""), str(row.get("version_id") or ""),
-                    str(row.get("section") or ""),
-                    str(row.get("user_id") or ""),
-                    int(row.get("page") or 1),
-                ))
+        self._local_loaded = False
 
     @property
     def loaded(self) -> bool:
-        """判断知识库是否已有分块。"""
-        return bool(self._chunks)
+        """判断知识库是否已有分块；只查计数，不把正文拉进内存。"""
+        if self._chunks:
+            return True
+        if self.store and hasattr(self.store, "rag_chunk_count"):
+            return self.store.rag_chunk_count() > 0
+        return False
 
     @property
     def mode(self) -> str:
         """返回当前检索模式，外部索引可用时标注混合检索。"""
         return "hybrid" if self.hybrid else "local"
 
-    def chunks(self, user_id: str | None = None) -> list[dict]:
-        """按用户返回本地索引中的分块摘要。"""
-        return [asdict(row.chunk) | {"page": row.page} for row in self._chunks
-                if user_id is None or row.user_id == str(user_id)]
+    def chunks(self, user_id: str | None = None, limit: int = 20, offset: int = 0) -> list[dict]:
+        """分页返回分块摘要；生产环境直接查 PostgreSQL，不返回全量。"""
+        if self.store and hasattr(self.store, "list_rag_chunks"):
+            rows = self.store.list_rag_chunks(user_id, limit=limit, offset=offset)
+            return [dict(row) | {"page": int(row.get("page") or 1)} for row in rows]
+        selected = [row for row in self._chunks if user_id is None or row.user_id == str(user_id)]
+        return [asdict(row.chunk) | {"page": row.page} for row in selected[offset:offset + limit]]
+
+    def _ensure_local(self) -> None:
+        """只在外部索引不可用或为空时加载本地降级索引，且不超过内存预算。"""
+        if self._local_loaded or not self.store:
+            return
+        self._local_loaded = True
+        if hasattr(self.store, "rag_chunk_count") and self.store.rag_chunk_count() > self.local_fallback_max_chunks:
+            return
+        for row in self.store.load_rag_chunks():
+            self._chunks.append(_IndexedChunk(
+                str(row["doc_hash"]), Chunk(int(row["chunk_idx"]), str(row["content"]), int(row.get("start_offset") or 0)),
+                str(row.get("parent_content") or row["content"]),
+                str(row.get("document_id") or ""), str(row.get("version_id") or ""),
+                str(row.get("section") or ""),
+                str(row.get("user_id") or ""),
+                int(row.get("page") or 1),
+            ))
 
     def ingest(self, document: str, metadata: dict | None = None) -> IngestResult:
-        """幂等摄取文档；相同内容使用同一个 doc_hash 并覆盖旧分块。"""
+        """幂等摄取文档；相同内容使用同一个 doc_hash，新版本先清理旧版本索引。"""
         metadata = metadata or {}
         owner = str(metadata.get("user_id") or "")
         identity = f"{owner}:{metadata.get('document_id', '')}:{metadata.get('version_id', '')}:{document}" if owner else document
         doc_hash = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+        previous_hashes = self._previous_version_hashes(owner, str(metadata.get("document_id", "")), doc_hash)
+        for old_hash in previous_hashes:
+            self._chunks = [row for row in self._chunks if row.doc_hash != old_hash]
+            if self.store:
+                atomic_delete = getattr(self.store, "delete_rag_document_with_job", None)
+                if self.hybrid and callable(atomic_delete):
+                    atomic_delete(old_hash, owner)
+                else:
+                    self.store.delete_rag_document(old_hash)
+                    self._delete_external(old_hash, owner)
+            else:
+                self._delete_external(old_hash, owner)
         self._chunks = [row for row in self._chunks if row.doc_hash != doc_hash]
         page_offsets = [int(value) for value in (metadata.get("page_offsets") or []) if int(value) > 0]
         parents = self.parent_splitter.split(document)
@@ -162,24 +198,72 @@ class RAGEngine:
             for row in self._chunks if row.doc_hash == doc_hash
         ]
         if self.store:
-            self.store.replace_rag_document(doc_hash, rows)
-        if self.hybrid:
-            self.hybrid.index(doc_hash, rows)
+            atomic = getattr(self.store, "replace_rag_document_with_job", None)
+            if self.hybrid and callable(atomic):
+                atomic(doc_hash, owner, rows)
+            else:
+                self.store.replace_rag_document(doc_hash, rows)
+                if self.hybrid:
+                    self._index_external(doc_hash, owner, rows)
+        elif self.hybrid:
+            self._index_external(doc_hash, owner, rows)
         return IngestResult(len(added), len(parents), len(added), doc_hash, added[:5])
+
+    def _previous_version_hashes(self, user_id: str, document_id: str, current_hash: str) -> set[str]:
+        """查同一文档旧版本的分块哈希；没有文档号时按用户和本地索引兜底。"""
+        if not document_id:
+            return set()
+        hashes: set[str] = set()
+        if self.store and hasattr(self.store, "rag_hashes_for_document"):
+            hashes.update(str(value) for value in self.store.rag_hashes_for_document(document_id, user_id))
+        hashes.update(
+            row.doc_hash for row in self._chunks
+            if row.document_id == document_id and row.user_id == user_id
+        )
+        hashes.discard(current_hash)
+        return hashes
+
+    def _index_external(self, doc_hash: str, user_id: str, rows: list[dict]) -> None:
+        """有 PostgreSQL 时写 outbox；没有 outbox 的本地替身直接写，保持兼容。"""
+        enqueue = getattr(self.store, "enqueue_rag_job", None) if self.store else None
+        if callable(enqueue):
+            enqueue(doc_hash, user_id, "index", rows)
+        else:
+            self.hybrid.index(doc_hash, rows)
+
+    def _delete_external(self, doc_hash: str, user_id: str) -> None:
+        """有 PostgreSQL 时删除也走 outbox，避免两个存储状态分叉。"""
+        if not self.hybrid:
+            return
+        enqueue = getattr(self.store, "enqueue_rag_job", None) if self.store else None
+        if callable(enqueue):
+            enqueue(doc_hash, user_id, "delete", [])
+        else:
+            self.hybrid.delete(doc_hash)
 
     def delete(self, doc_hash: str, user_id: str | None = None) -> None:
         """从本地、持久化层和外部索引删除文档。"""
-        if user_id is not None and not any(row.doc_hash == doc_hash and row.user_id == str(user_id) for row in self._chunks):
+        owner = next((row.user_id for row in self._chunks if row.doc_hash == doc_hash), "")
+        if not owner and self.store and hasattr(self.store, "rag_owner"):
+            owner = self.store.rag_owner(doc_hash)
+        if user_id is not None and owner and owner != str(user_id):
+            raise PermissionError("document does not belong to user")
+        if user_id is not None and not owner:
             raise PermissionError("document does not belong to user")
         self._chunks = [row for row in self._chunks if row.doc_hash != doc_hash]
         if self.store:
-            self.store.delete_rag_document(doc_hash)
-        if self.hybrid:
-            self.hybrid.delete(doc_hash)
+            atomic = getattr(self.store, "delete_rag_document_with_job", None)
+            if self.hybrid and callable(atomic):
+                atomic(doc_hash, str(user_id or owner))
+            else:
+                self.store.delete_rag_document(doc_hash)
+                self._delete_external(doc_hash, str(user_id or owner))
+        elif self.hybrid:
+            self._delete_external(doc_hash, str(user_id or owner))
 
     def query(self, question: str, user_id: str | None = None, trace_out: dict | None = None) -> tuple[str, list[SearchResult]]:
         """同步检索：只做召回与本地排序，保持无模型环境可用。"""
-        if not self._chunks and not self.hybrid:
+        if not self.loaded and not self.hybrid:
             return "知识库为空，请先上传文档。", []
         return self._finish(question, self._retrieve(question, user_id, self.top_k), trace_out)
 
@@ -193,19 +277,23 @@ class RAGEngine:
         trace_out: dict | None = None,
     ) -> tuple[str, list[SearchResult]]:
         """异步检索：按开关执行历史改写、候选扩大和精排。"""
+        started = perf_counter()
         queries = [question]
         if rewrite and self.rewriter is not None:
             queries = await self.rewriter.expand_async(question, history)
         pool: list[SearchResult] = []
         for query in queries:
-            pool.extend(self._retrieve(query, user_id, max(self.top_k * 4, self.top_k)))
+            # Elasticsearch/Milvus 客户端是同步的，放到线程池避免阻塞 SSE 事件循环。
+            pool.extend(await asyncio.to_thread(
+                self._retrieve, query, user_id, max(self.top_k * 4, self.top_k),
+            ))
         deduped: list[SearchResult] = []
         seen: set[str] = set()
-        for result in pool:
-            key = result.chunk.content
-            if key not in seen:
+        for result in sorted(pool, key=lambda item: item.similarity, reverse=True):
+            chunk_id = str(result.source.get("chunk_id") or f"{result.source.get('document_id')}:{result.chunk.start}")
+            if chunk_id not in seen:
                 deduped.append(result)
-                seen.add(key)
+                seen.add(chunk_id)
         stage = "none"
         if rerank and self.reranker is not None and deduped:
             candidates = [
@@ -218,11 +306,20 @@ class RAGEngine:
             deduped = deduped[: self.top_k]
         if trace_out is not None:
             trace_out.update({"queries": queries, "candidate_count": len(pool), "rerank_stage": stage})
+        if not deduped:
+            METRICS.inc("agi_rag_empty_total")
+        METRICS.observe("agi_rag_query_latency_ms", (perf_counter() - started) * 1000)
         return self._finish(question, deduped, trace_out)
 
     def _retrieve(self, question: str, user_id: str | None, limit: int) -> list[SearchResult]:
-        """执行一次本地召回并融合外部索引结果。"""
-        if not self._chunks and not self.hybrid:
+        """外部索引优先；外部不可用或为空时，才用本地词项索引降级。"""
+        if self.hybrid:
+            channels = self._external_channels(question, user_id, limit)
+            fused = self._fuse_channels(channels, limit)
+            if fused:
+                return [self._external_result(row) for row in fused]
+        self._ensure_local()
+        if not self._chunks:
             return []
         terms = _terms(question)
         scored: list[tuple[float, _IndexedChunk]] = []
@@ -233,45 +330,70 @@ class RAGEngine:
             if score > 0:
                 scored.append((score, row))
         scored.sort(key=lambda item: item[0], reverse=True)
-        results: list[SearchResult] = []
-        if self.hybrid:
-            if user_id is not None:
-                external = self.hybrid.search(question, limit, user_id=user_id)
-            else:
-                external = self.hybrid.search(question, limit)
-            for row in external:
-                if user_id is not None and str(row.get("user_id") or "") != str(user_id):
-                    continue
-                try:
-                    chunk_id = int(row["id"])
-                except (TypeError, ValueError):
-                    chunk_id = int(hashlib.sha256(str(row["id"]).encode()).hexdigest()[:12], 16)
-                results.append(SearchResult(
-                    Chunk(chunk_id, str(row["content"])), float(row["score"]),
-                    {"chunk_id": f"{row.get('doc_hash', 'external')}:{row.get('chunk_idx', row['id'])}",
-                     "document_id": str(row.get("document_id") or ""),
-                     "version_id": str(row.get("version_id") or ""),
-                     "section": str(row.get("section") or ""),
-                     "page": int(row.get("page") or 1)},
-                ))
-        # 外部服务不可用时，本地相似度结果仍能独立完成查询。
-        results.extend([
+        scored = [item for item in scored if item[0] >= self.min_score]
+        return [
             SearchResult(
                 Chunk(row.chunk.id, row.parent or row.chunk.content, row.chunk.start), score,
                 {"chunk_id": f"{row.doc_hash}:{row.chunk.id}", "document_id": row.document_id,
-                 "version_id": row.version_id, "section": row.section, "page": row.page},
+                 "version_id": row.version_id, "section": row.section, "page": row.page,
+                 "start_offset": row.chunk.start},
             )
             for score, row in scored[:limit]
-        ])
-        unique: list[SearchResult] = []
-        seen: set[str] = set()
-        for result in sorted(results, key=lambda item: item.similarity, reverse=True):
-            if result.chunk.content not in seen:
-                unique.append(result)
-                seen.add(result.chunk.content)
-            if len(unique) >= limit:
-                break
-        return unique
+        ]
+
+    def _external_channels(self, question: str, user_id: str | None, limit: int) -> list[list[dict]]:
+        """优先拿各后端原始排名，在 RAGEngine 层统一 RRF；旧适配器退化为单通道。"""
+        channels = getattr(self.hybrid, "search_channels", None)
+        if callable(channels):
+            try:
+                return list(channels(question, limit, user_id=user_id))
+            except TypeError:
+                return list(channels(question, limit))
+        return [self._external_search(question, user_id, limit)]
+
+    def _fuse_channels(self, channels: list[list[dict]], limit: int) -> list[dict]:
+        """按 chunk 身份做 RRF，避免把 ES/Milvus 原始分数与本地 0–1 相似度混排。"""
+        if not channels:
+            return []
+        fused: dict[str, dict] = {}
+        for channel in channels:
+            for rank, row in enumerate(channel or []):
+                key = f"{row.get('doc_hash', '')}:{row.get('chunk_idx', row.get('id', ''))}"
+                if not key or key == ":":
+                    continue
+                entry = fused.setdefault(key, {**row, "score": 0.0})
+                entry["score"] += 1.0 / (self.rrf_k + rank + 1)
+        return sorted(fused.values(), key=lambda item: item["score"], reverse=True)[:limit]
+
+    def _external_search(self, question: str, user_id: str | None, limit: int) -> list[dict]:
+        """兼容只接受两个参数的旧适配器；生产 HybridIndex 支持用户过滤。"""
+        try:
+            return self.hybrid.search(question, limit, user_id=user_id)
+        except TypeError:
+            return self.hybrid.search(question, limit)
+
+    @staticmethod
+    def _external_result(row: dict) -> SearchResult:
+        """把 ES/Milvus 统一结果转成 SearchResult，保留页码和偏移。"""
+        raw_id = row.get("id")
+        try:
+            chunk_id = int(str(raw_id))
+        except (TypeError, ValueError):
+            chunk_id = int(hashlib.sha256(str(raw_id).encode()).hexdigest()[:12], 16)
+        page = row.get("page") or 1
+        start_offset = row.get("start_offset") or 0
+        return SearchResult(
+            Chunk(chunk_id, str(row.get("content") or "")),
+            float(row.get("score") or 0.0),
+            {
+                "chunk_id": f"{row.get('doc_hash', 'external')}:{row.get('chunk_idx', raw_id)}",
+                "document_id": str(row.get("document_id") or ""),
+                "version_id": str(row.get("version_id") or ""),
+                "section": str(row.get("section") or ""),
+                "page": int(str(page)),
+                "start_offset": int(str(start_offset)),
+            },
+        )
 
     def _finish(self, question: str, results: list[SearchResult], trace_out: dict | None) -> tuple[str, list[SearchResult]]:
         """把最终候选组装成上下文，并按需调用同步生成函数。"""

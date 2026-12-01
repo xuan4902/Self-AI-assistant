@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import http.client
 import inspect
 import ipaddress
 import json
 import logging
-import math
 import socket
-import subprocess
+import ssl
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -22,9 +20,8 @@ import httpx
 from app.core.errors import ApprovalRequired, RateLimitExceeded, ToolUnavailable
 from app.core.metrics import METRICS
 from app.core.rate_limit import SlidingWindowLimiter
-from app.core.tracing import log_event
+from app.core.tracing import log_event, span
 from app.services.tool_audit import ToolAuditStore, digest_of
-
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +42,7 @@ class Tool:
 
     def info(self) -> dict:
         """返回可公开给接口的工具信息。"""
-        result = {"name": self.name, "description": self.description}
+        result: dict[str, Any] = {"name": self.name, "description": self.description}
         if self.is_mcp:
             result["is_mcp"] = True
         if self.parameters:
@@ -194,7 +191,8 @@ class ToolRegistry:
                 value = await asyncio.to_thread(tool.execute, params)
             return await value if inspect.isawaitable(value) else value
 
-        result = await asyncio.wait_for(invoke(), timeout=self.timeout_seconds)
+        with span("tool.invoke", tool=tool.name):
+            result = await asyncio.wait_for(invoke(), timeout=self.timeout_seconds)
         return str(result)
 
     def _visible_tool(self, name: str, user_id: str) -> Tool:
@@ -307,9 +305,9 @@ def mcp_tool(name: str, description: str, endpoint: str, params: list[dict], all
         if hostname not in allowed:
             raise PermissionError("remote tool host is not in allowlist")
         addresses = await asyncio.to_thread(socket.getaddrinfo, hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-        if not addresses or any(_private_address(row[4][0]) for row in addresses):
+        if not addresses or any(_private_address(str(row[4][0])) for row in addresses):
             raise PermissionError("remote tool resolved to private address")
-        address = addresses[0][4][0]
+        address = str(addresses[0][4][0])
         return await asyncio.to_thread(_post_pinned, parsed, address, {"name": name, "arguments": arguments})
 
     return Tool(name, description, params, execute, True)
@@ -326,6 +324,7 @@ def _private_address(host: str) -> bool:
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """把 HTTP 连接固定到已验证的 IP，同时保留原始 Host。"""
+    source_address: tuple[str, int] | None
 
     def __init__(self, host: str, port: int, address: str, timeout: float = 10) -> None:
         """保存目标域名和连接用的固定地址。"""
@@ -339,6 +338,8 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
     """把 TLS 连接固定到已验证的 IP，同时按域名校验证书。"""
+    source_address: tuple[str, int] | None
+    _context: ssl.SSLContext
 
     def __init__(self, host: str, port: int, address: str, timeout: float = 10) -> None:
         """保存证书校验域名和连接用的固定地址。"""
@@ -397,28 +398,3 @@ def tavily_tool(api_key: str, api_url: str = "https://api.tavily.com/search") ->
         return "\n\n".join(f"**{item.get('title', '')}**\n{item.get('content', '')}\n{item.get('url', '')}" for item in data.get("results", [])[:3])
 
     return Tool("search_web", "搜索互联网获取最新信息", [{"name": "query", "type": "string", "description": "搜索问题", "required": True, "max_length": 500}], search, retryable=True)
-
-
-def command_tool(timeout_seconds: int = 30, max_output: int = 65536) -> Tool:
-    """创建带基础拦截、超时和输出限制的命令工具。"""
-
-    async def execute(params: dict) -> str:
-        """在子进程中执行通过安全检查的命令。"""
-        command = str(params["command"])
-        if len(command) > 500:
-            raise ValueError("command is too long")
-        blocked = ("rm -rf", "format ", "shutdown", "reboot", ":(){")
-        if any(value in command.lower() for value in blocked):
-            raise ValueError("command rejected by safety policy")
-        process = await asyncio.create_subprocess_shell(
-            command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        )
-        try:
-            output, _ = await asyncio.wait_for(process.communicate(), timeout_seconds)
-        except TimeoutError:
-            process.kill()
-            await process.wait()
-            raise RuntimeError("command timed out") from None
-        return output[:max_output].decode(errors="replace")
-
-    return Tool("exec_command", "在受限环境执行命令", [{"name": "command", "type": "string", "description": "命令", "required": True}], execute)

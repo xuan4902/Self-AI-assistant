@@ -26,7 +26,7 @@ def test_prompt_injection_memory_is_quarantined_on_write():
 def test_consolidation_expires_low_importance_and_merges_duplicates():
     memory = MemoryService(config={"ttl_days": 0, "min_importance": 0.5, "dedup_threshold": 0.9,
                                     "similarity_threshold": 0.8})
-    item = memory.store_long_term("u1", "临时偏好", importance=0.2)
+    memory.store_long_term("u1", "临时偏好", importance=0.2)
     report = memory.consolidate("u1", now=datetime.now(timezone.utc) + timedelta(seconds=1))
 
     assert report["expired"] >= 1

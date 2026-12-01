@@ -17,5 +17,5 @@ def configure_logging(stream: TextIO | None = None) -> None:
             logger.removeHandler(handler)
     handler = logging.StreamHandler(stream or sys.stderr)
     handler.setFormatter(logging.Formatter("%(message)s"))
-    handler.agi_saber_handler = True
+    setattr(handler, "agi_saber_handler", True)
     logger.addHandler(handler)

@@ -1,8 +1,9 @@
-from app.services.rag_service import RAGEngine, serialize_results
+import asyncio
+
 from app.services.agent_service import Agent
 from app.services.memory_service import MemoryService
+from app.services.rag_service import RAGEngine, serialize_results
 from app.services.tool_service import ToolRegistry
-import asyncio
 
 
 def test_rag_result_keeps_stable_document_version_evidence():

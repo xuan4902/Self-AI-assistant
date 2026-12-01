@@ -4,7 +4,7 @@ from app.core.container import build_services
 from app.core.security import AuthError, User
 from app.core.settings import AuthSettings, ServerSettings, Settings
 from app.main import create_app
-from app.services.tool_service import Tool, ToolContext
+from app.services.tool_service import Tool
 
 
 class MemoryUsers:

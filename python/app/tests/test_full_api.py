@@ -1,11 +1,10 @@
-import json
 
 from fastapi.testclient import TestClient
 
-from app.main import create_app
+from app.core.container import build_services
 from app.core.security import AuthError, User
 from app.core.settings import AuthSettings, ServerSettings, Settings
-from app.core.container import build_services
+from app.main import create_app
 
 
 class MemoryUsers:

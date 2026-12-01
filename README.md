@@ -6,7 +6,7 @@
 
 
 
-![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python\&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python\&logoColor=white)
 
 
 
@@ -18,7 +18,7 @@
 
 
 
-![Tests](https://img.shields.io/badge/tests-105%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-118%20passed-brightgreen)
 
 
 
@@ -44,6 +44,10 @@
 
 * 说 “我喜欢清淡的，晚上不吃辣”，会提取成用户偏好，后续回答和推荐会带上这个偏好。
 
+* `/api/chat/stream` 是真的 token 流：LLM 生成的每个 token 先进入有界队列，再直接转成 SSE，TTFT 不再是完整生成时间；没有 `stream` 的测试替身才走整段回放。
+
+* 取消不是“设个布尔值”：`Agent.stream()` 用 `asyncio.wait` 同时等事件、取消信号和生成任务；取消后关闭底层 async generator，触发 `httpx` 流关闭，客户端断开不会让后端继续烧 token。
+
 * 说 “帮我查一下明天济南的天气”，配置搜索密钥后会调用 `search_web`；没有密钥时明确说明不可用，不假装查过。
 
 * 需要审批的工具不会直接执行：先生成审批单，运行停在 `waiting_approval`，我确认后再继续。
@@ -58,9 +62,13 @@
 
 * 偏好提取目前是几条规则（“我喜欢 / 我偏好 / 请用… 回答”），复杂表达还得靠模型抽取。
 
+* Skill 只有 7 个内置模板，没有 GitHub 抓取/校验/安装；Neo4j 只做记忆节点投影，没有实体关系抽取和图检索；Kafka 已删除，不做“事件驱动”包装。
+
 * 容器联调只证明四库能连、能读写；没有真实模型密钥时 RAG/Agent 仍是 Mock 链路，回答质量和引用忠实度不能由此得出。
 
-* 单进程限流和指标不适用于多实例；文档写入的幂等还没有完全闭合。
+* 限流、事件序号、幂等键和 RAG 索引 outbox 已按多实例设计（Redis 共享窗口 + PostgreSQL 原子约束）；但只在单机 Compose 上验证过，没有做多副本压测。
+
+* 文档库写入的幂等仍有边界：恢复依赖 “已完成步骤跳过”，不是完整的业务幂等。
 
 这也是我对这个项目最真实的定位：**底座已经能跑，学习场景有闭环，生活场景还在长。**
 
@@ -189,9 +197,13 @@
 
 ### 5. 评估不能自己骗自己
 
-我写了 RAG 和 Agent 的评估脚本，支持 Recall@K、MRR、nDCG、引用支撑率、拒答率、P50/P95，也输出了 JSON/CSV。
+我写了 RAG 和 Agent 的评估脚本，支持 Recall@K、MRR、nDCG、证据覆盖率、引用支撑率、拒答准确率、P50/P95，也输出 JSON/CSV。
 
-但当前数据集只有 18 条 RAG、10 条 Agent，而且是我刻意构造的简单样例，指标基本饱和在 1.0。**这只证明脚本能跑、指标能算，不证明真实效果。** 真实模型和外部索引接上后，需要换更大的、人工标注的冻结集重新测。这一点我宁愿在 README 里写清楚，也不想拿 1.0 当成绩。
+当前 RAG 冻结集是 204 条模板生成样本（40 个技术主题 × 4 种问法 + 无答案 + 注入样本），明确标注为 “模板冻结集”，不是人工标注集。基线 `Recall@3=0.9939`、`MRR=0.8242`、`nDCG=0.8685`，但 `+hybrid` 没有在真实 ES/Milvus 上跑过，因此不宣称混合检索收益。引用支撑率只在数据集带 `answer/citations` 标注时计算，没有标注时返回 `None`，不再用 top1 词项包含率冒充引用忠实度。
+
+混合检索的各通道只返回自己的排名，由 `RAGEngine` 统一做 RRF，按 `doc_hash:chunk_idx` 去重，并把 `page`、`start_offset` 原样带到引用；不再拿 RRF 分数和本地 0–1 相似度直接排序。
+
+Agent 评估仍是 10 条确定性样例，只证明计划与恢复链路可用，不能代表真实模型的任务成功率。
 
 
 
@@ -243,30 +255,33 @@ created → planning → running → completed
 
 `run_id` 和 `user_id` 绑定，查询、取消、恢复都校验所有者。节点成功写 `agent_run_steps`，计划和状态变化写 `agent_run_events`。
 
-后端只有一个 FastAPI 进程，部署只需要 Python 3.12+ 或 Docker。
+后端是 FastAPI，支持单进程本地运行，也支持多副本：限流走 Redis、运行事件靠 `(run_id,seq)` 唯一约束和 advisory lock、工具幂等键按 `(user_id,key)`、投影与 RAG 索引走 PostgreSQL outbox + 租约消费。
 
 
 
 ***
 
-## 四库联调：不是“配置写了”，是真的连上并读写了
+## 容器联调：新 Compose 已重建并实测
 
-本机环境：Windows + Docker Desktop 4.101（装在 `D:\Docker\Docker`，数据目录 `D:\DockerData`）+ WSL2 + Docker Compose v5.8.1。`docker compose --profile app up -d --build` 启动后，所有服务为 `healthy`，API 容器在 `127.0.0.1:8090` 对外服务。
+本机环境：Windows + Docker Desktop 4.101（装在 `D:\Docker\Docker`，数据目录 `D:\DockerData`）+ WSL2，Docker daemon 29.10.1。本轮在用户明确授权后，仅清理了 `agi-saber` Compose 项目的旧容器和旧数据卷，再用新密码、新配置重建；没有清理其他 Docker 项目。最新 API 镜像已重新构建并切换，容器以非 root 用户 `agi` 运行，内存限制 1GB。
 
-| 依赖 | 实测动作 | 结果 |
+| 依赖 / 链路 | 实测动作 | 结果 |
 | --- | --- | --- |
-| PostgreSQL 16.16 | 启动时建表；通过 API 注册用户后查 `users` | 16 张表；注册用户落库成功 |
-| Milvus 2.4.17 | 建 8 维临时集合 → 插入 2 条向量 → 检索 → 删除集合 | 命中 2 条，删除后集合不存在 |
-| Elasticsearch 8.17 | 建索引 → 写文档 → `match` 检索 → 删索引；检查集群健康 | 命中 1 条（score 0.575）；单节点副本设为 0 后集群 `green` |
-| Neo4j 5.15 | `CREATE` 节点 → `MATCH` 计数 → `DELETE` | 写入 1 条、读到 1 条、删除 1 条 |
-| 后端 readiness | `/healthz`、`/readyz`、`/metrics`、`/api/status` | 均 200；`/api/status` 中 postgres / milvus / elasticsearch / neo4j 均 `connected` |
+| PostgreSQL 16 | 临时表写入、读取；真实 API 注册与 refresh 会话轮换 | 读写成功，认证数据落库；测试数据已清理 |
+| Milvus 2.4.17 | 建 2 维临时集合 → 插入向量 → 按 ID 读取 → 删除集合 | 读写成功，临时集合已删除 |
+| Elasticsearch 8.17 | 建索引 → 写文档 → 按 ID 读取 → 删索引 | 读写成功，临时索引已删除 |
+| Neo4j 5.15 | `CREATE` 节点 → `RETURN` 读取 → `DELETE` | 读写成功，探针节点已删除 |
+| Redis 7 | 认证后 `SET / GET / DEL` | 读写成功；仅 Compose 内网暴露，不映射宿主端口 |
+| SeaweedFS 4.56 S3 | SigV4 认证 → 建 bucket → 上传/下载对象 → 清理 | 读写成功，探针 bucket 已删除 |
+| API | `/healthz`、`/readyz`、注册、refresh 轮换、Bearer `/me`、SSE | 均通过，SSE 收到 `done`；当前回答仍使用配置中的 Mock LLM |
+| OpenTelemetry | API 经 OTLP HTTP 导出到 collector | collector 日志出现真实 `Traces` 批次；当前 exporter 为 debug，不是持久化 trace 后端 |
 
 两个需要说明的取舍：
 
-* MinIO 官方镜像已从 Docker Hub 下架，`quay.io/minio/minio` 匿名拉取返回 401；Milvus 只依赖标准 S3 接口，所以换成了 `chrislusf/seaweedfs`，服务名仍叫 `s3`。这是**镜像供应链问题**，不是 Milvus 降级。
-* 本机直连 Docker Hub 的 `auth.docker.io` 会 EOF，镜像改走 `https://docker.1ms.run`。这是环境问题，README 不把它包装成“架构设计”。
+* MinIO 官方镜像已从 Docker Hub 下架，`quay.io/minio/minio` 匿名拉取返回 401；Milvus 只依赖标准 S3 接口，所以换成了 `chrislusf/seaweedfs`，服务名仍叫 `s3`。SeaweedFS 4.56 使用 JSON identity 配置认证，镜像按 digest 固定。
+* 本机直连 Docker Hub 的 `auth.docker.io` 会 EOF，镜像改走 `https://docker.1ms.run`。Python 3.12.16 基础镜像也已固定多平台 manifest digest；pip 源可通过 build arg 配置，仓库默认仍使用官方源。
 
-当前 `Kafka` 容器是 `healthy`，但应用侧没有消费者，`/api/status` 里仍是 `disconnected`；我没有为了好看把它改成 `connected`。`/readyz` 目前只检查 PostgreSQL、LLM 配置和投影 worker，四个后端的连通性看 `/api/status`。
+Kafka 已从 Compose、配置和能力清单中移除：应用没有消费者，保留容器只会制造“事件驱动”的错觉。`/readyz` 真实 ping PostgreSQL、Elasticsearch、Milvus，执行 Neo4j `RETURN 1`，并检查 RAG 索引 outbox 深度；任何一项 `error` 都返回 503。
 
 
 
@@ -278,16 +293,17 @@ created → planning → running → completed
 
 | 技术                     | 用在哪里                                        | 为什么选它                                |
 | ---------------------- | ------------------------------------------- | ------------------------------------ |
-| Python 3.13 + FastAPI  | HTTP API、依赖注入、SSE                           | 迭代快，Pydantic 适合做请求和配置校验              |
+| Python 3.12 + FastAPI  | HTTP API、依赖注入、SSE                           | 迭代快，Pydantic 适合做请求和配置校验；Docker 固定 3.12.16，本地 3.13 也可运行 |
 | Pydantic v2            | 配置、请求体、计划模型                                 | 配置错误在启动期暴露，而不是运行到一半才报错               |
 | Vue 3 + Vite + Pinia   | 前端聊天、文档、状态页                                 | 轻量，适合个人项目快速做交互                       |
 | PostgreSQL / SQLite    | 用户、文档、记忆、运行、审计                              | 本地 SQLite 起步，生产换 PostgreSQL，仓储接口保持一致 |
 | Elasticsearch + Milvus | 关键词与向量混合检索                                  | 一个管召回，一个管语义；不可用时降级到本地检索              |
-| Neo4j                  | 可选图检索 / 记忆投影                                | 关系型查询方便，但当前不是主链路                     |
-| JWT + bcrypt           | 登录鉴权                                        | 个人助手也需要用户隔离，不能所有数据混在一起               |
-| Prometheus 文本指标        | 请求、工具、运行、RAG                                | 不引入重后端，直接 `/metrics` 可抓              |
+| Neo4j                  | 记忆节点投影（不是图检索）                              | 当前只做 `Memory` 节点备份；没有实体/关系抽取，不把它说成知识图谱推理 |
+| JWT + bcrypt           | 登录鉴权、refresh 轮换、会话撤销                        | access 短生命周期，refresh 只存摘要并可撤销；多实例用 PostgreSQL 会话表 |
+| Prometheus 文本指标        | 请求、工具、运行、RAG、LLM token/latency/cost           | 不引入重后端，直接 `/metrics` 可抓              |
+| OpenTelemetry API + OTLP  | HTTP → Planner → node → LLM/tool span                 | 设置 `OTEL_EXPORTER_OTLP_ENDPOINT` 才导出；未设置保持 no-op，不伪报 |
 | contextvars + JSON 日志  | `request_id / run_id / node_id / tool_name` | 一条请求跨服务、跨节点还能串起来                     |
-| pytest                 | 单元、API、故障注入                                 | 105 项测试，覆盖恢复、审批、幂等、熔断等失败路径           |
+| pytest + testcontainers | 单元、API、故障注入、PostgreSQL 集成                | 覆盖恢复、审批、幂等、熔断、RAG outbox、输入边界等失败路径           |
 | Docker Compose         | PostgreSQL/Milvus/ES/Neo4j                  | 一键起依赖；本机已用 Docker Desktop 4.101 + WSL2 实测 |
 
 
@@ -302,25 +318,28 @@ created → planning → running → completed
 
 | 项目      | 证据                                                |
 | ------- | ------------------------------------------------- |
-| 后端测试    | `pytest -q`：**105 passed**，1 条第三方 TestClient 弃用警告 |
-| 容器联调    | 7 个依赖容器 `healthy` + API `Up`；PostgreSQL 16 张表、Milvus 读写删、ES 索引检索、Neo4j 节点读写删均实测通过 |
-| 本地 HTTP | 注册、聊天、计划预览、运行步骤 / 事件、`/metrics`、`/readyz` 均实测通过   |
-| 报告任务    | 5 个节点全部 `done`，产生 12 条运行事件                        |
-| 前端      | `npm run build` 通过                                |
+| 后端测试    | `pytest -q`：**118 passed, 1 skipped**，覆盖率 **77.27%**；另跑 PostgreSQL testcontainers：**1 passed** |
+| 质量门禁    | 全量 `mypy app`：**0 errors**；ruff 通过；`pip-audit` 与 npm audit：**0 vulnerabilities** |
+| 容器联调    | 新 Compose 全栈已重建；PG/Milvus/ES/Neo4j/Redis/S3 读写探针通过；API healthy 且非 root |
+| 本地 HTTP | 注册、登录、refresh、聊天、计划预览、运行步骤 / 事件、`/metrics`、`/readyz` 均实测通过   |
+| 报告任务    | 5 个节点全部 `done`，`review` 结果进入 `answer`，`save_document` 保存审查后内容 |
+| 前端      | Vite 8 生产构建通过；Playwright Chromium：**2 passed**，覆盖表单校验和 SSE 渲染 |
 | 配置校验    | 端口、JWT 长度、分块重叠、重试 / 超时、熔断阈值非法时启动失败                |
 
-代码规模：5.3k 行 Python 源码、1.4k 行测试、49 个后端源文件、40+ HTTP 路由。
+`.github/workflows/ci.yml` 已定义 backend（ruff + 全量 mypy + pytest 覆盖率门槛 + pip-audit）、integration（testcontainers PostgreSQL）、frontend（npm audit + build + Playwright）、docker（镜像构建）四个 job；这些命令在本地逐项跑过，但 **GitHub Actions 本身尚未实际触发**，不能宣称“云端 CI 已绿”。
+
+代码规模：约 6.3k 行 Python 源码、1.5k 行测试、51 个后端源文件、34 个测试文件。
 
 ### 评估结果（只代表链路可用）
 
-
-
 | 评估    | 数据        | 结果                                                      |
 | ----- | --------- | ------------------------------------------------------- |
-| RAG   | 18 条合成样例  | Recall@3 / MRR /nDCG@3 / 引用支撑率 / 拒答率 = 1.0；P95 ≈ 2.58ms |
-| Agent | 10 条确定性样例 | 任务成功率 / 计划有效率 / 动作匹配率 = 1.0；平均 4.8 步                    |
+| RAG   | 204 条模板冻结集  | Recall@3 0.9939 / MRR 0.8242 / nDCG 0.8685 / 证据覆盖率 0.9939 / 拒答准确率 0.8775；P50 1.409ms、P95 1.722ms |
+| RAG + rewrite + rerank | 204 条 | MRR 0.8364 / nDCG 0.8775；P50 1.501ms、P95 1.821ms |
+| RAG + hybrid | 未运行 | 没有 embedding key，不能用容器在线或假向量冒充真实混合检索消融 |
+| Agent | 10 条确定性样例 | 任务成功率 / 计划有效率 / 动作匹配率 = 1.0；平均 4.8 步 |
 
-合成集指标饱和，不作为业务结论；真实指标待真实模型和外部索引接入后重测。
+模板集与合成集指标不作为业务结论；引用支撑率在没有 `answer/citations` 标注时返回 `None`，不再报 1.0。
 
 ### 还没完成
 
@@ -328,13 +347,15 @@ created → planning → running → completed
 
 * 真实模型下的改写、精排、生成和引用忠实度；容器里 `LLM_API_KEY / EMBEDDING_API_KEY` 仍未配置，回答是 Mock；
 
-* 真实模型下的改写、精排、生成和引用忠实度；
+* 人工标注的 RAG/Agent 评估集，以及 `+hybrid` 在真实 ES/Milvus 上的消融；
 
 * 生活场景的日程、待办、主动提醒；
 
-* 多实例限流与集中观测；
+* Neo4j 图检索（当前只有记忆节点投影）、GitHub Skill 安装（当前只有 7 个内置模板）；
 
-* 文档库自身幂等键（当前恢复依赖 “已完成步骤跳过”）。
+* OTel 的持久化与可视化后端（当前真实 trace 已到 collector，但 exporter 为 debug，未接 Jaeger/Tempo）；
+
+* 多副本压力测试和 PostgreSQL refresh 并发轮换压测（当前只验证了代码约束和单机依赖）。
 
 
 
@@ -350,7 +371,7 @@ created → planning → running → completed
 
 ```
 cd python
-py -3.13 -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -e ".[test]"
 
@@ -400,19 +421,19 @@ npm run dev
 
 默认访问 `http://localhost:5173`，Vite 会把 `/api`、`/healthz`、`/readyz` 代理到 `http://localhost:8090`。
 
-### 完整基础设施（已实测）
+### 完整基础设施（新 Compose 已重建验证）
 
 ```powershell
 cd "E:\code\AI\AGI项目\AGI-saber"
-$env:JWT_SECRET = "local-development-secret-change-me-123456789"
+Copy-Item .env.example .env   # 填入随机 POSTGRES_PASSWORD / NEO4J_PASSWORD / REDIS_PASSWORD / JWT_SECRET
 docker compose --profile app up -d --build
 docker compose ps
 Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 ```
 
-已启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsearch:8.17.0`、`neo4j:5.15-community`、`confluentinc/cp-kafka:7.8.0`、`quay.io/coreos/etcd:v3.5.18`、SeaweedFS（S3 兼容，替代已下架的 MinIO 镜像）、`agi-saber-api`。端口：PostgreSQL `5432`、Milvus `19530/9091`、ES `9200`、Neo4j `7474/7687`、Kafka `9092/29092`、S3 API `9000`、API `8090`。
+Compose 启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsearch:8.17.0`、`neo4j:5.15-community`、`agi-redis:7-alpine`、etcd、SeaweedFS（S3 兼容）、OTel collector 和 `agi-saber-api`。对外端口只绑定 `127.0.0.1`；Redis 仅 Compose 内网可见。数据库密码来自 `.env`，缺失时 compose 直接失败；本地 `.env` 不提交，仓库示例只保留空占位。Kafka 已移除。
 
-容器内使用 `config/config.docker.yaml`（host 为 compose 服务名）；本地开发仍用 `config/config.yaml`（localhost）。没有模型密钥时，API 正常启动但 `is_mock=true`，这是预期行为。
+本轮旧 PostgreSQL 卷是在用户明确授权、无需保留本地旧数据的前提下重建的。若其他环境需要保留旧数据，不要直接执行 `down -v`：应先备份，再用 `ALTER ROLE aiagent PASSWORD '新密码'` 迁移角色密码并验证连接。Neo4j 初始密码要求至少 8 位；API 账号密码同样至少 8 字节，弱密码只适合本地开发。
 
 
 
@@ -427,11 +448,18 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 | 变量                  | 必填 | 说明                              |
 | ------------------- | -- | ------------------------------- |
 | `JWT_SECRET`        | 是  | 至少 32 字节，生产必须随机生成               |
+| `POSTGRES_PASSWORD` | Docker 是 | Compose 和容器配置强制读取，缺失直接失败    |
+| `ELASTIC_PASSWORD`  | Docker 是 | Elasticsearch 安全模式密码，缺失直接失败    |
+| `NEO4J_PASSWORD`    | Docker 是 | Neo4j 认证密码，缺失直接失败              |
+| `REDIS_PASSWORD`    | Docker 是 | Redis 共享限流密码，缺失直接失败             |
+| `S3_ACCESS_KEY`     | Docker 是 | SeaweedFS S3 访问键，替代默认 minioadmin |
+| `S3_SECRET_KEY`     | Docker 是 | SeaweedFS S3 密钥，缺失直接失败           |
 | `AGI_ENV`           | 否  | `development` 使用 SQLite；缺省为生产模式 |
 | `AGI_CONFIG`        | 否  | YAML 配置路径                       |
 | `LLM_API_KEY`       | 可选 | 不配置时返回 Mock 回答                  |
 | `EMBEDDING_API_KEY` | 可选 | 向量检索和 Milvus 投影需要               |
 | `TAVILY_API_KEY`    | 可选 | `search_web` 真实搜索需要             |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 可选 | 配置后导出 OpenTelemetry span；不配置为 no-op |
 
 启动时强校验端口、密钥长度、`chunk_overlap < chunk_size`、召回 / 改写 / 重排参数、记忆阈值、重试超时和熔断阈值；非法配置直接失败。
 
@@ -441,7 +469,7 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 
 ## API 摘要
 
-公开接口：`POST /api/auth/register`、`POST /api/auth/login`、`GET /healthz`、`GET /readyz`、`GET /metrics`。
+公开接口：`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/refresh`、`POST /api/auth/revoke`、`GET /healthz`、`GET /readyz`、`GET /metrics`。
 
 需要 `Authorization: Bearer <token>` 的主要接口：
 
@@ -474,7 +502,7 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 │   ├── app/core/              # 配置、装配、指标、追踪、限流
 │   ├── app/evaluation/        # RAG / Agent 评估脚本
 │   ├── evaluation/            # 数据集与结果
-│   └── app/tests/             # 105 项测试
+│   └── app/tests/             # 118 项单测 + 1 项 PostgreSQL 集成测试（需 Docker）
 ├── web/                       # Vue 3 前端
 ├── config/                    # YAML 配置
 ├── docs/architecture/         # Python 架构说明
@@ -497,9 +525,9 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 
 3. 生活场景：日程、待办、提醒，先做只读查询，再做写操作审批；
 
-4. 补文档库幂等键，闭合 “恢复不重复写入”；
+4. 补文档库业务幂等键，闭合 “恢复不重复写入”，并给前端接 refresh 自动续期；
 
-5. 多实例限流与集中观测。
+5. 在真实多副本环境压测 Redis 限流、事件序号和 RAG outbox 租约。
 
 当前项目体量按 14 周、每天约 2 小时推进，适合作为一个长期迭代的个人助手，而不是一次性演示。
 

@@ -1,12 +1,12 @@
-from fastapi.testclient import TestClient
 from datetime import datetime, timedelta, timezone
 
 import jwt
 import psycopg
+from fastapi.testclient import TestClient
 
 from app.core.security import AuthError, User
-from app.main import create_app
 from app.core.settings import AuthSettings, ServerSettings, Settings
+from app.main import create_app
 
 
 class MemoryUsers:
@@ -49,7 +49,7 @@ def test_register_login_and_me_keep_go_response_fields():
     registered = api.post("/api/auth/register", json={"username": "alice", "password": "secret-password"})
     assert registered.status_code == 200
     body = registered.json()
-    assert set(body) == {"token", "expires_at", "user_id", "username"}
+    assert set(body) == {"token", "expires_at", "refresh_token", "refresh_expires_at", "user_id", "username"}
     assert body["user_id"] == 1
     assert body["username"] == "alice"
 
@@ -60,6 +60,31 @@ def test_register_login_and_me_keep_go_response_fields():
     login = api.post("/api/auth/login", json={"username": "alice", "password": "secret-password"})
     assert login.status_code == 200
     assert login.json()["user_id"] == 1
+
+
+def test_refresh_rotates_and_revoke_invalidates_session():
+    api = client()
+    first = api.post("/api/auth/register", json={"username": "alice", "password": "secret-password"}).json()
+    refreshed = api.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]})
+    assert refreshed.status_code == 200
+    second = refreshed.json()
+    assert second["refresh_token"] != first["refresh_token"]
+    assert api.get("/api/auth/me", headers={"Authorization": "Bearer " + second["token"]}).status_code == 200
+
+    assert api.post("/api/auth/refresh", json={"refresh_token": first["refresh_token"]}).status_code == 401
+    assert api.post("/api/auth/revoke", json={"refresh_token": second["refresh_token"]}).json()["revoked"] is True
+    assert api.post("/api/auth/refresh", json={"refresh_token": second["refresh_token"]}).status_code == 401
+
+
+def test_login_rate_limit_returns_429():
+    settings = Settings(server=ServerSettings(port=8090),
+                        auth=AuthSettings(jwt_secret="s" * 32, login_limit=2, login_window_seconds=60))
+    api = TestClient(create_app(settings, MemoryUsers()))
+    assert api.post("/api/auth/register", json={"username": "alice", "password": "secret-password"}).status_code == 200
+    assert api.post("/api/auth/login", json={"username": "alice", "password": "secret-password"}).status_code == 200
+    limited = api.post("/api/auth/login", json={"username": "alice", "password": "secret-password"})
+    assert limited.status_code == 429
+    assert limited.json()["code"] == "rate_limited"
 
 
 def test_auth_errors_have_go_codes_and_request_id():

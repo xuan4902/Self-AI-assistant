@@ -37,7 +37,8 @@ export const useChat = defineStore('chat', {
         case 'rag_result': ai.ragResults = data.search_results || []; break
         case 'token': ai.answer += (data.content || ''); break
         case 'done':
-          if (!ai.answer && data.answer) ai.answer = data.answer
+          // 服务端最终答案覆盖增量文本，引用校验失败时以拒答结果为准。
+          if (data.answer) ai.answer = data.answer
           if (data.interrupted) ai.interrupted = true
           break
       }

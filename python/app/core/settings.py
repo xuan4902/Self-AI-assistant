@@ -106,6 +106,8 @@ class AuthSettings(BaseModel):
     jwt_secret: str
     jwt_issuer: str = "agi-assistant"
     jwt_ttl_hours: int = 168
+    login_limit: int = Field(default=10, ge=1)
+    login_window_seconds: int = Field(default=60, ge=1)
 
     @field_validator("jwt_secret")
     @classmethod
@@ -122,6 +124,29 @@ class RateLimitSettings(BaseModel):
     window_seconds: int = Field(default=60, ge=1)
 
 
+class RedisSettings(BaseModel):
+    """多实例共享限流的 Redis 连接；未启用时保持单进程模式。"""
+    enabled: bool = False
+    url: str = ""
+
+
+class CorsSettings(BaseModel):
+    """明确列出允许的前端来源，不使用通配符加凭证的组合。"""
+    origins: list[str] = Field(default_factory=list)
+
+
+class UploadSettings(BaseModel):
+    """上传入口的硬边界：大小、页数、解析超时和扩展名白名单。"""
+
+    max_bytes: int = Field(default=20 * 1024 * 1024, ge=1024)
+    max_pages: int = Field(default=200, ge=1, le=2000)
+    parse_timeout_seconds: float = Field(default=20.0, ge=1.0, le=120.0)
+    allowed_suffixes: list[str] = Field(default_factory=lambda: [".pdf", ".txt", ".md"])
+    allowed_content_types: list[str] = Field(default_factory=lambda: [
+        "application/pdf", "text/plain", "text/markdown", "application/octet-stream",
+    ])
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -129,10 +154,13 @@ class Settings(BaseModel):
     auth: AuthSettings
     postgres: dict = {}
     rate_limit: RateLimitSettings = RateLimitSettings()
+    redis: RedisSettings = RedisSettings()
+    cors: CorsSettings = CorsSettings()
     rag: RagSettings = RagSettings()
     memory: MemorySettings = MemorySettings()
     harness: HarnessSettings = HarnessSettings()
     tools: ToolsSettings = ToolsSettings()
+    upload: UploadSettings = UploadSettings()
 
 
 _VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")

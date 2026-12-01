@@ -1,10 +1,10 @@
 import asyncio
 
-from app.services.agent_service import Agent, AgentResponse
+from app.core.container import build_services
 from app.core.settings import AuthSettings, Settings
+from app.services.agent_service import Agent, AgentResponse
 from app.services.memory_service import MemoryService
 from app.services.rag_service import RAGEngine
-from app.core.container import build_services
 from app.services.skill_service import SkillService
 from app.services.tool_service import Tool, ToolRegistry
 

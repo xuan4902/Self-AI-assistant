@@ -81,6 +81,18 @@ class PostgresStore:
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS user_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS page INT NOT NULL DEFAULT 1",
             "ALTER TABLE rag_chunks ADD COLUMN IF NOT EXISTS start_offset INT NOT NULL DEFAULT 0",
+            """CREATE TABLE IF NOT EXISTS rag_index_jobs (
+                id BIGSERIAL PRIMARY KEY, doc_hash TEXT NOT NULL, user_id TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL, payload JSONB NOT NULL DEFAULT '[]'::jsonb,
+                generation TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                attempts INT NOT NULL DEFAULT 0, available_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                locked_at TIMESTAMPTZ, locked_by TEXT, processed_at TIMESTAMPTZ, last_error TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE(doc_hash, action, generation),
+                CONSTRAINT rag_index_jobs_action_check CHECK (action IN ('index', 'delete')),
+                CONSTRAINT rag_index_jobs_status_check CHECK (status IN ('pending', 'processing', 'processed', 'dead'))
+            )""",
+            "CREATE INDEX IF NOT EXISTS idx_rag_index_jobs_claim ON rag_index_jobs (status, available_at, id)",
             """CREATE TABLE IF NOT EXISTS documents (
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, doc_type TEXT NOT NULL, source TEXT NOT NULL,
                 status TEXT NOT NULL, created_by TEXT NOT NULL, created_at TIMESTAMP DEFAULT NOW(),
@@ -118,7 +130,7 @@ class PostgresStore:
 
     # RAG 分块
     def load_rag_chunks(self) -> list[dict]:
-        """按写入顺序加载全部 RAG 分块。"""
+        """按写入顺序加载全部 RAG 分块；仅用于小数据集本地降级。"""
         with self.connection() as connection:
             return list(connection.execute(
                 "SELECT doc_hash, chunk_idx, content, COALESCE(parent_content, '') parent_content, "
@@ -127,23 +139,150 @@ class PostgresStore:
                 "COALESCE(page, 1) page, COALESCE(start_offset, 0) start_offset FROM rag_chunks ORDER BY id"
             ).fetchall())
 
+    def list_rag_chunks(self, user_id: str | None = None, limit: int = 20, offset: int = 0) -> list[dict]:
+        """分页读取分块摘要，避免 /api/status 把整个知识库塞进响应。"""
+        where = "" if user_id is None else "WHERE user_id=%s"
+        params: tuple = () if user_id is None else (str(user_id),)
+        with self.connection() as connection:
+            return list(connection.execute(
+                "SELECT id, doc_hash, chunk_idx, content, COALESCE(parent_content, '') parent_content, "
+                "COALESCE(document_id, '') document_id, COALESCE(version_id, '') version_id, "
+                "COALESCE(section, '') section, COALESCE(user_id, '') user_id, "
+                "COALESCE(page, 1) page, COALESCE(start_offset, 0) start_offset "
+                f"FROM rag_chunks {where} ORDER BY id LIMIT %s OFFSET %s",
+                (*params, max(1, min(limit, 100)), max(0, offset)),
+            ).fetchall())
+
+    def rag_chunk_count(self, user_id: str | None = None) -> int:
+        """统计分块数量，不把正文搬进内存。"""
+        where = "" if user_id is None else "WHERE user_id=%s"
+        params: tuple = () if user_id is None else (str(user_id),)
+        with self.connection() as connection:
+            row = connection.execute(f"SELECT COUNT(*) AS count FROM rag_chunks {where}", params).fetchone()
+        return int((row or {}).get("count", 0))
+
+    def rag_owner(self, doc_hash: str) -> str:
+        """查询文档所属用户，删除鉴权不依赖内存中的全量分块。"""
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT user_id FROM rag_chunks WHERE doc_hash=%s LIMIT 1", (doc_hash,),
+            ).fetchone()
+        return str((row or {}).get("user_id", ""))
+
     def replace_rag_document(self, doc_hash: str, rows: list[dict]) -> None:
         """在同一事务中替换指定文档的全部分块。"""
         with self.connection() as connection:
-            connection.execute("DELETE FROM rag_chunks WHERE doc_hash = %s", (doc_hash,))
-            for row in rows:
-                connection.execute(
-                    "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, parent_content, document_id, version_id, section, user_id, page, start_offset) "
-                    "VALUES (%s,%s,%s,NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),%s,%s,%s)",
-                    (doc_hash, row["chunk_idx"], row["content"], row["parent_content"],
-                     row["document_id"], row["version_id"], row["section"], row.get("user_id", ""),
-                     row.get("page", 1), row.get("start_offset", 0)),
-                )
+            self._replace_rag_rows(connection, doc_hash, rows)
+
+    def replace_rag_document_with_job(self, doc_hash: str, user_id: str, rows: list[dict]) -> None:
+        """事实分块和索引任务同事务提交，消除 PostgreSQL 成功但 outbox 丢失的窗口。"""
+        with self.connection() as connection:
+            self._replace_rag_rows(connection, doc_hash, rows)
+            connection.execute(
+                "INSERT INTO rag_index_jobs (doc_hash, user_id, action, payload, generation) "
+                "VALUES (%s,%s,'index',%s::jsonb,%s) ON CONFLICT DO NOTHING",
+                (doc_hash, str(user_id), json.dumps(rows, ensure_ascii=False), uuid4().hex),
+            )
+
+    @staticmethod
+    def _replace_rag_rows(connection, doc_hash: str, rows: list[dict]) -> None:
+        """替换分块的 SQL，调用方负责事务边界。"""
+        connection.execute("DELETE FROM rag_chunks WHERE doc_hash = %s", (doc_hash,))
+        for row in rows:
+            connection.execute(
+                "INSERT INTO rag_chunks (doc_hash, chunk_idx, content, parent_content, document_id, version_id, section, user_id, page, start_offset) "
+                "VALUES (%s,%s,%s,NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),NULLIF(%s,''),%s,%s,%s)",
+                (doc_hash, row["chunk_idx"], row["content"], row["parent_content"],
+                 row["document_id"], row["version_id"], row["section"], row.get("user_id", ""),
+                 row.get("page", 1), row.get("start_offset", 0)),
+            )
 
     def delete_rag_document(self, doc_hash: str) -> None:
         """删除指定文档摘要对应的分块。"""
         with self.connection() as connection:
             connection.execute("DELETE FROM rag_chunks WHERE doc_hash = %s", (doc_hash,))
+
+    def delete_rag_document_with_job(self, doc_hash: str, user_id: str) -> None:
+        """事实删除与索引删除同事务提交。"""
+        with self.connection() as connection:
+            connection.execute("DELETE FROM rag_chunks WHERE doc_hash = %s", (doc_hash,))
+            connection.execute(
+                "INSERT INTO rag_index_jobs (doc_hash, user_id, action, payload, generation) "
+                "VALUES (%s,%s,'delete','[]'::jsonb,%s) ON CONFLICT DO NOTHING",
+                (doc_hash, str(user_id), uuid4().hex),
+            )
+
+    def rag_hashes_for_document(self, document_id: str, user_id: str) -> list[str]:
+        """查询同一文档历史版本的分块哈希，用于新版本入库时清理旧索引。"""
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT doc_hash FROM rag_chunks WHERE document_id=%s AND user_id=%s",
+                (str(document_id), str(user_id)),
+            ).fetchall()
+        return [str(row["doc_hash"]) for row in rows]
+
+    def enqueue_rag_job(self, doc_hash: str, user_id: str, action: str,
+                        rows: list[dict] | None = None) -> str:
+        """把 ES/Milvus 写入放入 outbox，数据库成功不再等于索引成功。"""
+        generation = uuid4().hex
+        with self.connection() as connection:
+            connection.execute(
+                "INSERT INTO rag_index_jobs (doc_hash, user_id, action, payload, generation) "
+                "VALUES (%s,%s,%s,%s::jsonb,%s) ON CONFLICT DO NOTHING",
+                (doc_hash, str(user_id), action, json.dumps(rows or [], ensure_ascii=False), generation),
+            )
+        return generation
+
+    def claim_rag_jobs(self, batch_size: int, worker_id: str) -> list[dict]:
+        """用 SKIP LOCKED 领取一批索引任务，多实例不会重复消费。"""
+        with self.connection() as connection:
+            # worker 崩溃后 processing 任务不会永久卡住：超时租约自动回到 pending。
+            connection.execute(
+                "UPDATE rag_index_jobs SET status='pending', locked_at=NULL, locked_by=NULL "
+                "WHERE status='processing' AND locked_at < NOW() - INTERVAL '10 minutes'"
+            )
+            rows = connection.execute(
+                "WITH claimed AS ("
+                " SELECT id FROM rag_index_jobs WHERE status='pending' AND available_at <= NOW()"
+                " ORDER BY id FOR UPDATE SKIP LOCKED LIMIT %s"
+                ") UPDATE rag_index_jobs AS job SET status='processing', locked_at=NOW(), locked_by=%s "
+                "FROM claimed WHERE job.id=claimed.id "
+                "RETURNING job.id,job.doc_hash,job.user_id,job.action,job.payload,job.attempts",
+                (batch_size, worker_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def mark_rag_job_processed(self, job_id: int) -> None:
+        """标记索引任务成功。"""
+        with self.connection() as connection:
+            connection.execute(
+                "UPDATE rag_index_jobs SET status='processed', processed_at=NOW(), locked_at=NULL, locked_by=NULL "
+                "WHERE id=%s", (job_id,),
+            )
+
+    def fail_rag_job(self, job_id: int, error: str, max_attempts: int = 10) -> None:
+        """失败任务指数退避；超过上限进入 dead，供对账查询。"""
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT attempts FROM rag_index_jobs WHERE id=%s FOR UPDATE", (job_id,),
+            ).fetchone()
+            attempts = int((row or {}).get("attempts", 0)) + 1
+            status = "dead" if attempts >= max_attempts else "pending"
+            delay = min(300, 2 ** min(attempts, 8))
+            connection.execute(
+                "UPDATE rag_index_jobs SET status=%s, attempts=%s, available_at=NOW()+make_interval(secs=>%s), "
+                "locked_at=NULL, locked_by=NULL, last_error=%s WHERE id=%s",
+                (status, attempts, delay, str(error)[:500], job_id),
+            )
+
+    def rag_job_stats(self) -> dict[str, int]:
+        """返回各状态任务数，供 /readyz 和运维对账。"""
+        with self.connection() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) AS count FROM rag_index_jobs GROUP BY status"
+            ).fetchall()
+        counts = {str(row["status"]): int(row["count"]) for row in rows}
+        return {status: counts.get(status, 0) for status in ("pending", "processing", "processed", "dead")}
 
     # 用户记忆与投影事件
     def load_memories(self) -> list[dict]:

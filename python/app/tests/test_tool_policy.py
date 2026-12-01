@@ -1,7 +1,7 @@
 import asyncio
+import socket
 
 import pytest
-import socket
 
 from app.services.tool_service import Tool, ToolRegistry, _PinnedHTTPConnection, mcp_tool
 

@@ -1,7 +1,7 @@
-from app.core.rate_limit import SlidingWindowLimiter
 from fastapi.testclient import TestClient
 
 from app.core.container import build_services
+from app.core.rate_limit import SlidingWindowLimiter
 from app.core.settings import AuthSettings, Settings
 from app.main import create_app
 

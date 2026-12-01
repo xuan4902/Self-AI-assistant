@@ -91,3 +91,26 @@ def test_missing_user_and_wrong_password_share_failure():
         with pytest.raises(AuthError) as error:
             service.login(username, password)
         assert error.value.code == "invalid_credentials"
+
+
+def test_refresh_rotation_is_single_use_and_revoke_blocks_session():
+    service = AuthService(MemoryUsers(), TokenIssuer("s" * 32, 168, "agi-assistant"))
+    first = service.register("alice", "secret-password")
+    assert first.refresh_token
+
+    second = service.refresh(first.refresh_token)
+    assert second.refresh_token != first.refresh_token
+    with pytest.raises(AuthError) as error:
+        service.refresh(first.refresh_token)
+    assert error.value.code == "invalid_token"
+
+    assert service.revoke(second.refresh_token) is True
+    with pytest.raises(AuthError):
+        service.refresh(second.refresh_token)
+
+
+def test_token_verify_rejects_wrong_kind():
+    issuer = TokenIssuer("s" * 32, 168, "agi-assistant")
+    access, _ = issuer.sign_access(User(id=1, username="alice", password_hash="h"), "sid")
+    with pytest.raises(AuthError):
+        issuer.verify(access, "refresh")

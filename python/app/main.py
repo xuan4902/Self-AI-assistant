@@ -2,41 +2,50 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from uuid import uuid4
 import asyncio
 import json
 import logging
 import os
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
+from starlette.concurrency import run_in_threadpool
 
-from app.core.security import AuthError, AuthService, TokenIssuer
 from app.api.v1.auth import register_routes as register_auth_routes
 from app.api.v1.routes import register_business_routes
-from app.core.settings import Settings, load_config
 from app.core.container import BackendServices, build_services
 from app.core.exception import register_exception_handlers
-from app.crud.users import PostgresUserRepository, SQLiteUserRepository, build_conninfo
-from app.core.rate_limit import SlidingWindowLimiter
-from app.core.observability import configure_logging
 from app.core.metrics import METRICS
-from app.core.tracing import bind_trace, reset_trace
-
+from app.core.observability import configure_logging
+from app.core.rate_limit import build_rate_limiter
+from app.core.security import AuthError, AuthService, TokenIssuer, UserRepository
+from app.core.settings import Settings, load_config
+from app.core.tracing import bind_trace, configure_tracing, reset_trace, span
+from app.crud.auth_sessions import PostgresAuthSessions
+from app.crud.users import PostgresUserRepository, SQLiteUserRepository, build_conninfo
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings, users: object | None = None, services: BackendServices | None = None) -> FastAPI:
+def create_app(settings: Settings, users: UserRepository | None = None, services: BackendServices | None = None) -> FastAPI:
     """创建可注入依赖的应用实例，测试和生产环境共用同一条装配路径。"""
     configure_logging()
+    configure_tracing()
     if users is None:
         users = PostgresUserRepository(build_conninfo(settings.postgres))
     issuer = TokenIssuer(settings.auth.jwt_secret, settings.auth.jwt_ttl_hours, settings.auth.jwt_issuer)
-    auth = AuthService(users, issuer)
+    sessions = None
+    if settings.postgres:
+        try:
+            sessions = PostgresAuthSessions(build_conninfo(settings.postgres))
+        except Exception:
+            logger.warning("refresh 会话表不可用，回退到单进程会话存储", exc_info=True)
+    auth = AuthService(users, issuer, sessions)
     services = services or build_services(settings, Path(__file__).resolve().parents[2] / ".data")
 
     @asynccontextmanager
@@ -53,12 +62,21 @@ def create_app(settings: Settings, users: object | None = None, services: Backen
                 await asyncio.gather(*app.state.worker_tasks, return_exceptions=True)
 
     app = FastAPI(title="AGI-saber API", lifespan=lifespan)
+    if settings.cors.origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.cors.origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type"],
+        )
     app.state.settings = settings
     app.state.users = users
     app.state.issuer = issuer
     app.state.services = services
     app.state.worker_tasks = []
-    app.state.chat_limiter = SlidingWindowLimiter(settings.rate_limit.limit, settings.rate_limit.window_seconds)
+    app.state.chat_limiter = build_rate_limiter(settings, settings.rate_limit.limit, settings.rate_limit.window_seconds)
+    app.state.login_limiter = build_rate_limiter(settings, settings.auth.login_limit, settings.auth.login_window_seconds)
 
     @app.middleware("http")
     async def request_context(request: Request, call_next):
@@ -77,7 +95,7 @@ def create_app(settings: Settings, users: object | None = None, services: Backen
                         caller = "user:" + str(issuer.verify(credential[7:].strip())["sub"])
                     except AuthError:
                         pass
-                allowed, retry_after = app.state.chat_limiter.allow(caller)
+                allowed, retry_after = await run_in_threadpool(app.state.chat_limiter.allow, caller)
                 if not allowed:
                     METRICS.inc("agi_rate_limited_total", scope="chat")
                     response = JSONResponse(
@@ -85,9 +103,11 @@ def create_app(settings: Settings, users: object | None = None, services: Backen
                         status_code=429, headers={"Retry-After": str(retry_after)},
                     )
                 else:
-                    response = await call_next(request)
+                    with span("http.request", route=request.url.path):
+                        response = await call_next(request)
             else:
-                response = await call_next(request)
+                with span("http.request", route=request.url.path):
+                    response = await call_next(request)
             status_code = response.status_code
         except Exception:
             METRICS.inc("agi_http_requests_total", method=request.method, route="unhandled", status="500")
@@ -107,7 +127,7 @@ def create_app(settings: Settings, users: object | None = None, services: Backen
         return response
 
     register_exception_handlers(app)
-    register_auth_routes(app, auth, issuer)
+    register_auth_routes(app, auth, issuer, app.state.login_limiter)
 
     register_business_routes(app, issuer, services)
 
@@ -117,9 +137,9 @@ def create_app(settings: Settings, users: object | None = None, services: Backen
         return "ok"
 
     @app.get("/readyz")
-    def ready():
+    async def ready():
         """检查数据库、模型配置和投影 worker，未就绪时返回 503 与明细。"""
-        checks = services.readiness()
+        checks = await services.readiness()
         for task in app.state.worker_tasks:
             if task.done() and not task.cancelled():
                 try:

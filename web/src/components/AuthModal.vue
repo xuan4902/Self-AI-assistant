@@ -10,12 +10,12 @@
       </div>
 
       <div class="auth-field">
-        <label>用户名</label>
-        <input type="text" v-model="username" autocomplete="username" placeholder="3-32 字符" @keydown.enter="submit" />
+        <label for="auth-username">用户名</label>
+        <input id="auth-username" type="text" v-model="username" autocomplete="username" placeholder="3-32 字符" @keydown.enter="submit" />
       </div>
       <div class="auth-field">
-        <label>密码</label>
-        <input type="password" v-model="password" autocomplete="current-password" placeholder="至少 8 位" @keydown.enter="submit" />
+        <label for="auth-password">密码</label>
+        <input id="auth-password" type="password" v-model="password" autocomplete="current-password" placeholder="至少 8 位" @keydown.enter="submit" />
       </div>
 
       <div class="auth-error" :class="{ show: !!auth.error }">{{ auth.error }}</div>

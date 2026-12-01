@@ -6,11 +6,10 @@ import json
 import logging
 import re
 import secrets
-from dataclasses import dataclass
-from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from app.core.tracing import span
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +115,8 @@ class Planner:
         """生成并校验计划；模型计划失败时回退到确定性规则。"""
         plan = self._rule_plan(query, use_rag)
         if self.mode in {"llm", "hybrid"} and self.llm is not None and getattr(self.llm, "available", False):
-            candidate = await self._llm_plan(query, use_rag, history or [])
+            with span("planner.llm", mode=self.mode):
+                candidate = await self._llm_plan(query, use_rag, history or [])
             if candidate is not None:
                 plan = candidate
         return self.validator.validate(plan)
@@ -133,12 +133,12 @@ class Planner:
                 PlanStep(id="writer", action="generate", depends_on=["research"], description="基于证据生成报告"),
                 PlanStep(id="review", action="review", depends_on=["writer"], description="审查事实与结构"),
             ]
-            steps.append(PlanStep(id="answer", action="answer", depends_on=["writer"], description="整理最终回答"))
+            steps.append(PlanStep(id="answer", action="answer", depends_on=["writer", "review"], description="审查后整理最终回答"))
             if self.has_documents and any(word in query for word in ("保存", "文档", "报告")):
                 steps.append(PlanStep(
-                    id="save_document", action="save_document", depends_on=["writer"], side_effect=True,
+                    id="save_document", action="save_document", depends_on=["answer"], side_effect=True,
                     params={"idempotency_key": self._key("save_document", query), "title": query[:80]},
-                    description="保存生成的报告",
+                    description="保存审查后的报告",
                 ))
             return Plan(goal=query, steps=steps, planner="rule")
         if use_rag:
