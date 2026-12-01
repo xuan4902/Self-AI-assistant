@@ -1,5 +1,7 @@
 # AGI-saber Python 后端迁移设计
 
+> 状态（2026-12-01）：迁移已完成，旧 Go 源码、`go.mod`、`go.sum` 与 Go 配置已从仓库删除；本文保留为迁移设计记录。当前实现以 `docs/architecture/PYTHON_ARCHITECTURE.md` 和 `README.md` 为准。
+
 日期：2026-11-30
 
 ## 目标和范围

@@ -1,6 +1,6 @@
 # 部署与调试
 
-更新日期：2026-12-01。本机验证范围：Windows + Python 3.13 虚拟环境、开发模式 HTTP 冒烟、105 项测试。容器与外部索引未联调，原因见文末。
+更新日期：2026-12-01。本机验证范围：Windows + Python 3.13 虚拟环境、105 项测试、Docker Desktop 4.101 + WSL2 下的 Compose 全栈启动，以及 PostgreSQL / Milvus / Elasticsearch / Neo4j 的真实连接与读写探针。
 
 ## 1. 环境划分
 
@@ -38,9 +38,9 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 
 `/readyz` 在开发模式下把 PostgreSQL 标为 `optional-local`，返回纯文本 `ok`；只有真实错误才返回 503 JSON。
 
-## 3. 运行环境（Docker Compose）
+## 3. 运行环境（Docker Compose，已实测）
 
-前置：Docker Desktop 已安装并启用 Compose；`JWT_SECRET`、模型密钥通过环境变量注入，不写入镜像。
+本机前置：Docker Desktop 4.101 安装在 `D:\Docker\Docker`，数据目录 `D:\DockerData`，WSL 3.0.5 + WSL2；Docker Engine 29.10.1，Compose v5.8.1。镜像加速使用 `https://docker.1ms.run`（本机直连 Docker Hub 的 `auth.docker.io` 会 EOF）。
 
 ```powershell
 cd "E:\code\AI\AGI项目\AGI-saber"
@@ -52,13 +52,29 @@ docker compose ps
 Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 ```
 
+已启动 8 个容器：`postgres`、`milvus-standalone`、`milvus-etcd`、`milvus-s3`（SeaweedFS）、`elasticsearch`、`kafka`、`neo4j`、`agi-saber-api-1`。
+
+**MinIO 替换说明**：MinIO 官方镜像已从 Docker Hub 下架，`quay.io/minio/minio` 匿名拉取返回 401，因此 Milvus 的对象存储改用 `chrislusf/seaweedfs:latest`，compose 服务名 `s3`，S3 API 映射到宿主机 `9000`。Milvus 只要求标准 S3 接口，这不改变 Milvus 本身的版本与协议。
+
 启动后检查：
 
-1. `/readyz` 返回 `ok`；若 503，按 JSON `checks` 逐项排查 Postgres、LLM 配置、投影 worker。
-2. `/metrics` 出现 `agi_http_requests_total`、`agi_tool_calls_total` 等指标。
-3. `docker compose logs -f api` 查看 JSON 访问日志与投影异常。
+1. `docker compose ps` 全部 `healthy`；API 容器为 `Up`。
+2. `/readyz` 返回 `ok`；若 503，按 JSON `checks` 逐项排查 Postgres、LLM 配置、投影 worker。
+3. `/api/status`（Bearer token）里 `postgres / milvus / elasticsearch / neo4j` 应为 `connected`。注意 `/readyz` 目前**不覆盖** Milvus/ES/Neo4j，四库连通以 `/api/status` 和直连探针为准。
+4. `/metrics` 出现 `agi_http_requests_total`、`agi_tool_calls_total` 等指标。
+5. `docker compose logs -f agi-saber-api-1` 查看 JSON 访问日志与投影异常。
 
-数据库表由仓储初始化逻辑创建：`agent_runs`、`agent_run_steps`、`agent_run_events`、`tool_audit`、`tool_approvals`、`tool_idempotency`，以及既有用户/文档/记忆/outbox 表。升级旧库时保留 `ALTER TABLE` 的状态约束迁移；执行前备份。
+数据库表由仓储初始化逻辑创建：`agent_runs`、`agent_run_steps`、`agent_run_events`、`tool_audit`、`tool_approvals`、`tool_idempotency`，以及用户/文档/记忆/outbox 表。本机实测 PostgreSQL 16.16 共 16 张表；API 注册用户后 `users` 表落库成功。升级旧库时保留 `ALTER TABLE` 的状态约束迁移；执行前备份。
+
+### 3.1 四库联调实测记录
+
+| 依赖 | 命令/动作 | 结果 |
+| --- | --- | --- |
+| PostgreSQL 16.16 | `psql -U aiagent -d aiagent` 查表；API 注册用户 | 16 张表；`users` 写入成功 |
+| Milvus 2.4.17 | `MilvusClient` 建 8 维集合 → insert 2 条 → search → drop | 检索命中 2 条；集合删除成功 |
+| Elasticsearch 8.17 | 建 `integration_probe` 索引 → 写文档 → `match` 检索 → 删索引 | 命中 1 条，score 0.575；集群 `green` |
+| Neo4j 5.15 | `cypher-shell` `CREATE` → `MATCH` → `DELETE` | 写入 1、读到 1、删除 1 |
+| 后端 | `/healthz`、`/readyz`、`/metrics`、`/api/status` | 均 200；四库状态 `connected` |
 
 ## 4. 配置校验
 
@@ -84,12 +100,20 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 6. 工具 429/超时/白名单拒绝查 `tool_call` 日志、`tools.remote_allowed_hosts`、`/api/tools/audit`。
 7. 投影延迟查 `memory_outbox` 的 `status/attempts/last_error`；死信用 `/api/projection/reconcile` 重放。
 
-## 6. 当前限制与未验证项
+## 6. 已验证范围与仍未验证项
 
-- 本机未发现 Docker CLI，以上容器步骤未实际执行；不得声称容器联调通过。
-- PostgreSQL 运行仓储、`agent_runs` 约束迁移、`tool_audit` DDL 仅在代码层验证。
-- Milvus 投影删除、Elasticsearch 混合检索、Neo4j 图检索未联调。
+已实测：
+
+- Docker Desktop 4.101 + WSL2 下 Compose 全栈启动，7 个依赖容器全部 `healthy`，API 容器 `Up`。
+- PostgreSQL 建表与 API 用户写入；Milvus 集合创建/写入/检索/删除；Elasticsearch 索引创建/写入/检索/删除；Neo4j 节点写入/读取/删除。
+- `/healthz`、`/readyz`、`/metrics`、`/api/status` 均 200，四库状态 `connected`。
+- 修复 ES 单节点索引副本数：`rag_chunks` 设 `number_of_replicas=0` 后集群从 `yellow` 变 `green`。
+
+仍未验证：
+
+- 真实模型下的改写、精排、生成和引用忠实度；容器里 `LLM_API_KEY / EMBEDDING_API_KEY` 为空，`/api/status` 的 `is_mock=true`，Milvus 记忆投影 worker 只启用了 Neo4j，未产生真实向量。
+- PostgreSQL 运行仓储的并发恢复演练、`agent_runs` 约束迁移在旧库上的行为。
+- Kafka 只在容器层 `healthy`，应用侧没有消费者，`/api/status` 仍显示 `kafka=disconnected`。
 - 单进程限流、进程内指标和内存审计不适用于多实例；水平扩展需 Redis 限流与集中观测。
 - 文档写入幂等依赖“已完成步骤跳过”，未接文档库自身幂等键。
-- 真实模型下的改写、精排、生成与引用忠实度未测；合成数据集的 1.0 不作为业务指标。
 

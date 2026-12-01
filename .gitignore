@@ -1,9 +1,5 @@
 # Build artifacts
-/final-agent
-/bin/
 /dist/
-*.test
-*.out
 .data/
 
 # IDE

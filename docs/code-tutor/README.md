@@ -102,7 +102,7 @@
 
 ```
 我是刚入职的实习生，
-我的技术背景是【熟悉Go/Java/Python/前端...】，
+我的技术背景是【熟悉 Python/FastAPI/Vue/PostgreSQL...】，
 想了解【整体架构 / 某个服务 / 某条业务链路】，
 我的目标是【理解项目 / 改某个需求 / 修某个Bug】，
 请帮我梳理一下。
@@ -131,7 +131,7 @@
 
 | 项目类型 | 特殊策略 |
 |:---|:---|
-| **微服务（tRPC-Go）** | 先看 proto 文件（接口契约），再画服务拓扑图 |
+| **微服务（FastAPI）** | 先看 `app/api` 路由和 Pydantic schema（接口契约），再看 `services` 编排 |
 | **大仓 Monorepo** | 区分共享库和独立服务，画代码复用关系图 |
 | **分层架构** | 用餐厅类比讲清每层职责，给出完整示例 |
 | **UDF/插件化** | 找最简单的已有实现作为模板，照着抄 |
@@ -156,8 +156,8 @@
 |:---|:---|
 | `references/architectureChecklist.md` | 架构讲解检查清单 |
 | `references/businessFlowTemplate.md` | 业务流程理解模板 |
-| `references/debugPlaybook.md` | 新手排错 SOP（含 Go/tRPC 速查） |
-| `references/explainPatterns.md` | 术语翻译库（含 Go/tRPC 生态） |
+| `references/debugPlaybook.md` | 新手排错 SOP（含 Python/FastAPI 速查） |
+| `references/explainPatterns.md` | 术语翻译库（含 Python/FastAPI 生态） |
 | `references/learningPathTemplate.md` | 学习路径模板（含里程碑和实操任务） |
 
 ---

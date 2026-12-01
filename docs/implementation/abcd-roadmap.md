@@ -78,12 +78,12 @@ created → planning → running → completed
 | 周次 | 目标 | 交付物 | 状态 |
 | --- | --- | --- | --- |
 | 1–2 | 环境、配置分层、现状基线 | `.venv`、配置校验、README、基线测试 | 已完成 |
-| 3–5 | A：计划与运行生命周期 | Planner、运行仓储、steps/events、resume、超时 | 已完成（Postgres 联调待做） |
+| 3–5 | A：计划与运行生命周期 | Planner、运行仓储、steps/events、resume、超时 | 已完成（Postgres 容器连通） |
 | 6–8 | B：引用链与检索质量 | 改写、精排、引用校验、页码来源、RAG 评估 | 已完成（真实索引评测待做） |
-| 9–10 | C：记忆治理与投影 | 冲突/置信度/衰减、consolidate、对账接口 | 已完成（Milvus 联调待做） |
+| 9–10 | C：记忆治理与投影 | 冲突/置信度/衰减、consolidate、对账接口 | 已完成（Milvus/Neo4j 容器连通；投影待 embedding key） |
 | 11–12 | D：工具安全与可观测 | 审批、幂等、审计、熔断、限流、指标、readiness | 已完成（多实例限流待做） |
 | 13 | 全量回归与 HTTP 联调 | 105 项测试、启动冒烟、报告任务 5 节点验证 | 已完成 |
-| 14 | 部署演练与材料 | Docker Compose、真实模型复测、简历量化 | 阻塞：无 Docker、无模型密钥 |
+| 14 | 部署演练与材料 | Docker Compose、真实模型复测、简历量化 | 部分完成：容器联调已实测；真实模型待密钥 |
 
 ## 5. 工程质量门禁
 
@@ -101,13 +101,15 @@ created → planning → running → completed
 - HTTP 冒烟：注册、同步聊天、计划预览、运行列表/步骤/事件、`/metrics`、`/readyz` 均通过；报告任务实测 5 个节点全部 `done`，12 条事件。
 - RAG 评估：18 条合成样例，本地检索 `Recall@3=1.0 / MRR=1.0 / nDCG@3=1.0 / 引用支撑率=1.0 / 拒答率=1.0`。该数据集刻意简单，只证明脚本和指标链路可用，**不代表业务准确率**。
 - Agent 评估：10 条确定性样例，`任务成功率=1.0 / 计划有效率=1.0 / 动作匹配率=1.0 / 平均步骤=4.8`。同样只证明评估链路，不是模型能力结论。
-- 未实测：真实 LLM 改写/精排/生成、Elasticsearch/Milvus 混合检索、PostgreSQL 运行仓储、Milvus 投影、多实例限流。
+- 容器联调：Docker Desktop 4.101 + WSL2，7 个依赖容器 `healthy`、API `Up`；PostgreSQL 16 张表 + API 用户写入、Milvus 集合读写检索删除、ES 索引读写检索删除、Neo4j 节点读写删除均通过；`/api/status` 四库 `connected`。
+- 未实测：真实 LLM 改写/精排/生成、Elasticsearch/Milvus 真实向量混合检索、PostgreSQL 并发恢复、Milvus 记忆投影真实写入、多实例限流。
 
 ## 7. 阻塞与风险
 
-1. 本机没有 Docker CLI，PostgreSQL/Milvus/ES/Neo4j 容器联调无法在本机完成。代码保留真实客户端路径，但只能声明“代码就绪、未联调”。
-2. 未提供 `LLM_API_KEY / EMBEDDING_API_KEY / TAVILY_API_KEY`，真实模型指标无法产出。面试材料不得引用合成数据的 1.0。
+1. 未提供 `LLM_API_KEY / EMBEDDING_API_KEY / TAVILY_API_KEY`，真实模型指标无法产出；容器里的 `is_mock=true`。面试材料不得引用合成数据的 1.0。
+2. 本机 Docker Hub 直连 `auth.docker.io` 会 EOF，依赖 `https://docker.1ms.run` 镜像加速；MinIO 官方镜像已下架，Milvus 对象存储改用 SeaweedFS。换网络/换机器时需要重新确认镜像可得性。
 3. 单进程限流、进程内指标和内存审计只在单实例成立；多实例需要 Redis 限流与集中指标。
 4. 文档写入层的幂等由“已完成步骤跳过”保证，尚未接入文档库自身幂等键；进程在写入后、落步骤前崩溃仍可能重复写入。
 5. 报告生成在无模型时使用模板；有模型时才走真实生成，两者的质量不可比。
+6. `/readyz` 目前只检查 PostgreSQL、LLM 配置和投影 worker，不覆盖 Milvus/ES/Neo4j；四库状态看 `/api/status`。
 

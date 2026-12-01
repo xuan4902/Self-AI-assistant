@@ -1,6 +1,6 @@
 # A/B/C/D 完成清单
 
-更新日期：2026-12-01。`已完成` 表示代码已落盘、对应本地测试或 HTTP 冒烟已验证；不等同于外部服务联调通过。
+更新日期：2026-12-01。`已完成` 表示代码已落盘、对应本地测试或 HTTP 冒烟已验证；`容器联调` 表示在本机 Docker Compose 中真实连接并完成读写探针。
 
 ## A：Agent Harness 与请求级状态
 
@@ -14,12 +14,12 @@
 - `/api/plan/preview` 只生成并校验计划，不触发检索或工具。
 
 **待开发**
-- PostgreSQL 下运行仓储的真实联调与并发恢复演练。
+- PostgreSQL 下运行仓储的并发恢复演练（已连通，未做并发压测）。
 - 进程重启后的自动恢复（当前需显式 `resume`）。
 - 流式响应中途取消真实模型请求；快照保留周期与清理策略。
 
-**阻塞**
-- 本机无 Docker CLI，无法启动 PostgreSQL 做集成验证。
+**已验证**
+- 容器 PostgreSQL 16.16：建 16 张表，API 注册用户写入 `users` 成功；`/readyz` 返回 200。
 
 **验证**
 - `test_planner.py` 4 项、`test_run_lifecycle.py` 3 项、`test_run_repository.py`、`test_agent_runs.py`、`test_api_extensions.py`。
@@ -40,7 +40,7 @@
 - 摄取任务队列、失败重试与索引重建工具。
 
 **阻塞**
-- 无真实模型与检索服务密钥，无法产出可信业务指标。
+- 无真实模型与 Embedding 密钥，无法产出可信业务指标；ES/Milvus 容器虽连通，但没有真实向量可测混合检索质量。
 
 **验证**
 - `test_rag_stages.py` 4 项、`test_rag_evidence.py`、`test_rag_documents.py`、`test_rag_evaluation.py`。
@@ -57,12 +57,13 @@
 - PostgreSQL 记忆表增加治理列；`update_memory` 回写治理字段并按需写 outbox；Milvus 对失效记录执行 delete。
 
 **待开发**
-- PostgreSQL + Milvus 联合读写与投影延迟实测。
+- PostgreSQL + Milvus 联合读写与投影延迟实测（缺 embedding key，当前 worker 只启用 Neo4j）。
 - 冲突的人工裁决接口语义（当前只列出冲突组，自动保留高置信记录）。
 - 更大规模注入样本与多用户污染回归集。
 
-**阻塞**
-- 无 Docker/PostgreSQL/Milvus，无法验证跨进程投影一致性。
+**已验证**
+- 容器 PostgreSQL/Neo4j 连通；`/api/status` 显示 `neo4j=connected`，Neo4j 节点写入/读取/删除探针通过。
+- Milvus 2.4.17 连通，独立探针完成集合创建、2 条向量写入、检索与删除；但应用侧记忆投影因无 embedding key 未产生真实向量。
 
 **验证**
 - `test_memory_conflicts.py` 4 项、`test_memory_governance.py`、`test_memory.py`、`test_projection.py`、`test_persistence_hooks.py`。
@@ -95,6 +96,7 @@
 ## 质量门禁
 
 - 已完成：虚拟环境、依赖安装、全量 `105 passed`、HTTP 启动冒烟、RAG/Agent 评估脚本、配置校验、前端 `npm run build`、README/部署文档更新。
-- 待开发：Docker Compose 全栈启动、PostgreSQL/Milvus/ES/Neo4j 联调、真实模型复测。
-- 阻塞：本机无 Docker CLI；未提供真实模型与搜索密钥。
+- 已完成：Docker Compose 全栈启动（7 个依赖容器 healthy、API Up），PostgreSQL / Milvus / Elasticsearch / Neo4j 真实连接与读写探针，`/api/status` 四库 `connected`。
+- 待开发：真实模型复测、PostgreSQL 并发恢复演练、Milvus 记忆投影真实写入、Kafka 应用侧消费者。
+- 阻塞：未提供真实模型与搜索密钥。
 

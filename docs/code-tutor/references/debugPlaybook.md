@@ -37,40 +37,40 @@
 
 ---
 
-## Go/tRPC 常见报错速查
+## Python/FastAPI 常见报错速查
 
 | 报错关键词 | 可能原因 | 排查方向 |
 |-----------|---------|---------|
-| `undefined: xxx` | 函数/变量未定义 | 检查拼写、检查导入、检查是否在正确的包里 |
-| `cannot use xxx as type yyy` | 类型不匹配 | 检查接口实现、检查参数类型 |
-| `imported and not used` | 导入了包但没用 | 删掉没用的 import，或者用 `_` 占位 |
-| `multiple-value in single-value context` | 多返回值没处理 | Go 函数返回多个值，需要都接收 |
-| `nil pointer dereference` | 空指针 | 检查变量是否初始化、检查返回值是否为 nil |
-| `deadline exceeded` | 超时 | 检查下游服务是否正常、检查超时配置 |
-| `connection refused` | 连接被拒 | 检查目标服务是否启动、检查地址和端口 |
-| `no such host` | DNS 解析失败 | 检查服务名是否正确、检查网络环境 |
-| `redis: nil` | Redis 查不到数据 | key 不存在，检查 key 拼写、检查数据是否写入 |
-| `proto: wrong wireType` | proto 序列化错误 | 检查 proto 版本是否一致、字段编号是否冲突 |
-| `filter not found` | tRPC 拦截器未注册 | 检查 trpc_go.yaml 中 filter 配置 |
-| `service not found` | 服务未注册 | 检查服务名是否正确、检查 naming 配置 |
-| `go.sum mismatch` | 依赖校验失败 | 运行 `go mod tidy`，或检查 GOPROXY 配置 |
-| `package xxx is not in GOROOT` | 包路径错误 | 检查 go.mod 中的 module 名、检查 import 路径 |
-| `cannot find module providing package` | 依赖找不到 | 运行 `go mod tidy`、检查 GOPRIVATE 配置 |
+| `ModuleNotFoundError` | 模块/包没装或路径不对 | 检查 `pip install`、检查当前工作目录、检查 `PYTHONPATH` |
+| `ImportError` | 导入名写错或循环导入 | 检查导出名、把循环依赖拆到独立模块 |
+| `SyntaxError` / `IndentationError` | 缩进或语法错误 | 看报错行号，统一 4 空格缩进 |
+| `TypeError` | 参数类型/数量不对 | 检查函数签名、检查 `None` 与默认值 |
+| `KeyError` | 字典 key 不存在 | 用 `.get()` 或先判断 key |
+| `AttributeError` | 对象没有该属性 | 检查对象类型、检查是否初始化 |
+| `pydantic.ValidationError` | 请求体/配置字段不合法 | 看 `loc` 和 `msg`，补默认值或校验规则 |
+| `psycopg.OperationalError` | PostgreSQL 连不上 | 检查 host/port/用户/密码、容器是否 healthy |
+| `Connection refused` | 目标服务未启动或端口错 | `docker compose ps`、检查端口映射 |
+| `no such host` | 容器 DNS/服务名错 | 容器内用 compose 服务名，不用 localhost |
+| `TimeoutError` / `httpx.ConnectError` | 下游超时或网络不通 | 检查超时配置、检查模型/搜索服务地址 |
+| `RuntimeError: no running event loop` | 在同步上下文误用 async | 用 `await` 或 `asyncio.run()` 包住入口 |
+| `Address already in use` | 8090 端口被占用 | 换端口或停掉旧进程 |
+| `401/403` | JWT 缺失、过期或密钥不一致 | 检查 `Authorization`、`JWT_SECRET` 长度 |
+| `422 Unprocessable Entity` | 请求字段不符合 schema | 对照 `/openapi.json` 检查字段名和类型 |
 
 ---
 
-## Go 项目排错工具箱
+## Python 项目排错工具箱
 
 | 工具/方法 | 用途 | 使用场景 |
 |-----------|------|---------|
-| `log.ErrorContextf` | 打印错误日志 | 在可疑位置加日志，看变量值 |
-| `fmt.Printf("%+v", obj)` | 打印结构体详情 | 看完整的结构体内容 |
-| `go test -v -run TestXxx` | 跑单个测试 | 验证某个函数的行为 |
-| `go build ./...` | 编译检查 | 快速发现语法和类型错误 |
-| `go vet ./...` | 静态分析 | 发现潜在的代码问题 |
-| `git diff` | 看改了什么 | 对比改动前后的差异 |
+| `print()` / `logging` | 打印变量和调用链 | 在可疑位置加日志 |
+| `pytest -q` | 跑全量测试 | 提交前回归 |
+| `pytest -q -k 名称` | 只跑相关测试 | 定位单个失败用例 |
+| `python -m compileall app` | 语法编译检查 | 快速发现语法错误 |
+| `uvicorn ... --reload` | 本地热重载 | 开发时改代码立即生效 |
+| `git diff` | 看改了什么 | 对比改动前后 |
 | `git log --oneline -10` | 看最近提交 | 找到最近谁改了什么 |
-| `grep -r "关键词" .` | 全局搜索 | 找到某个函数/变量在哪里用了 |
+| `rg "关键词"` / `git grep` | 全局搜索 | 找到函数/变量在哪里用了 |
 
 ---
 
@@ -78,13 +78,12 @@
 
 | 问题 | 排查步骤 |
 |------|---------|
-| 依赖拉不下来 | 1. 检查 GOPROXY 配置 → 2. 检查 GOPRIVATE 配置 → 3. 检查网络/VPN |
-| 服务启动失败 | 1. 看报错日志 → 2. 检查配置文件路径 → 3. 检查端口是否被占用 |
-| 本地跑不起来 | 1. 检查 Go 版本 → 2. `go mod tidy` → 3. 检查配置文件中的地址 |
-| 调用下游失败 | 1. 检查 trpc_go.yaml 中的 client 配置 → 2. 检查服务名 → 3. 检查网络连通性 |
+| 依赖拉不下来 | 1. 确认已激活 `.venv` → 2. 检查 pip 源/网络 → 3. 重装 `pip install -e ".[test,infra]"` |
+| 服务启动失败 | 1. 看报错日志 → 2. 检查 `AGI_CONFIG` 路径 → 3. 检查 `JWT_SECRET` 和端口 |
+| 本地跑不起来 | 1. 检查 Python 版本 → 2. 确认虚拟环境 → 3. 检查 `config/config.yaml` 地址 |
+| 调用下游失败 | 1. 检查服务是否 healthy → 2. 检查 host 是否为容器服务名 → 3. 检查网络连通性 |
 
 ---
-
 ## 通用报错速查
 
 | 报错关键词 | 可能原因 | 排查方向 |

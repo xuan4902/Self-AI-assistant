@@ -36,7 +36,7 @@ class HybridIndex:
         """绑定检索后端，并按需创建索引集合。"""
         self.elastic, self.milvus, self.embedding, self.dimension = elastic, milvus, embedding, dimension
         if self.elastic and not self.elastic.indices.exists(index="rag_chunks"):
-            self.elastic.indices.create(index="rag_chunks", mappings={"properties": {
+            self.elastic.indices.create(index="rag_chunks", settings={"number_of_replicas": 0}, mappings={"properties": {
                 "doc_hash": {"type": "keyword"}, "chunk_idx": {"type": "integer"},
                 "content": {"type": "text"}, "parent_content": {"type": "text", "index": False},
                 "document_id": {"type": "keyword"}, "version_id": {"type": "keyword"},

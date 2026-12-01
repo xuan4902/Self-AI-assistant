@@ -58,9 +58,7 @@
 
 * 偏好提取目前是几条规则（“我喜欢 / 我偏好 / 请用… 回答”），复杂表达还得靠模型抽取。
 
-* 没有真实模型密钥时，回答使用 Mock，只能验证链路，不能评价回答质量。
-
-* PostgreSQL / Milvus / Elasticsearch / Neo4j 还没有做容器联调；本地开发模式用 SQLite 和进程内检索。
+* 容器联调只证明四库能连、能读写；没有真实模型密钥时 RAG/Agent 仍是 Mock 链路，回答质量和引用忠实度不能由此得出。
 
 * 单进程限流和指标不适用于多实例；文档写入的幂等还没有完全闭合。
 
@@ -245,6 +243,31 @@ created → planning → running → completed
 
 `run_id` 和 `user_id` 绑定，查询、取消、恢复都校验所有者。节点成功写 `agent_run_steps`，计划和状态变化写 `agent_run_events`。
 
+后端只有一个 FastAPI 进程，部署只需要 Python 3.12+ 或 Docker。
+
+
+
+***
+
+## 四库联调：不是“配置写了”，是真的连上并读写了
+
+本机环境：Windows + Docker Desktop 4.101（装在 `D:\Docker\Docker`，数据目录 `D:\DockerData`）+ WSL2 + Docker Compose v5.8.1。`docker compose --profile app up -d --build` 启动后，所有服务为 `healthy`，API 容器在 `127.0.0.1:8090` 对外服务。
+
+| 依赖 | 实测动作 | 结果 |
+| --- | --- | --- |
+| PostgreSQL 16.16 | 启动时建表；通过 API 注册用户后查 `users` | 16 张表；注册用户落库成功 |
+| Milvus 2.4.17 | 建 8 维临时集合 → 插入 2 条向量 → 检索 → 删除集合 | 命中 2 条，删除后集合不存在 |
+| Elasticsearch 8.17 | 建索引 → 写文档 → `match` 检索 → 删索引；检查集群健康 | 命中 1 条（score 0.575）；单节点副本设为 0 后集群 `green` |
+| Neo4j 5.15 | `CREATE` 节点 → `MATCH` 计数 → `DELETE` | 写入 1 条、读到 1 条、删除 1 条 |
+| 后端 readiness | `/healthz`、`/readyz`、`/metrics`、`/api/status` | 均 200；`/api/status` 中 postgres / milvus / elasticsearch / neo4j 均 `connected` |
+
+两个需要说明的取舍：
+
+* MinIO 官方镜像已从 Docker Hub 下架，`quay.io/minio/minio` 匿名拉取返回 401；Milvus 只依赖标准 S3 接口，所以换成了 `chrislusf/seaweedfs`，服务名仍叫 `s3`。这是**镜像供应链问题**，不是 Milvus 降级。
+* 本机直连 Docker Hub 的 `auth.docker.io` 会 EOF，镜像改走 `https://docker.1ms.run`。这是环境问题，README 不把它包装成“架构设计”。
+
+当前 `Kafka` 容器是 `healthy`，但应用侧没有消费者，`/api/status` 里仍是 `disconnected`；我没有为了好看把它改成 `connected`。`/readyz` 目前只检查 PostgreSQL、LLM 配置和投影 worker，四个后端的连通性看 `/api/status`。
+
 
 
 ***
@@ -265,7 +288,7 @@ created → planning → running → completed
 | Prometheus 文本指标        | 请求、工具、运行、RAG                                | 不引入重后端，直接 `/metrics` 可抓              |
 | contextvars + JSON 日志  | `request_id / run_id / node_id / tool_name` | 一条请求跨服务、跨节点还能串起来                     |
 | pytest                 | 单元、API、故障注入                                 | 105 项测试，覆盖恢复、审批、幂等、熔断等失败路径           |
-| Docker Compose         | PostgreSQL/Milvus/ES/Neo4j                  | 一键起依赖；本机未装 Docker，未联调                |
+| Docker Compose         | PostgreSQL/Milvus/ES/Neo4j                  | 一键起依赖；本机已用 Docker Desktop 4.101 + WSL2 实测 |
 
 
 
@@ -280,6 +303,7 @@ created → planning → running → completed
 | 项目      | 证据                                                |
 | ------- | ------------------------------------------------- |
 | 后端测试    | `pytest -q`：**105 passed**，1 条第三方 TestClient 弃用警告 |
+| 容器联调    | 7 个依赖容器 `healthy` + API `Up`；PostgreSQL 16 张表、Milvus 读写删、ES 索引检索、Neo4j 节点读写删均实测通过 |
 | 本地 HTTP | 注册、聊天、计划预览、运行步骤 / 事件、`/metrics`、`/readyz` 均实测通过   |
 | 报告任务    | 5 个节点全部 `done`，产生 12 条运行事件                        |
 | 前端      | `npm run build` 通过                                |
@@ -302,7 +326,7 @@ created → planning → running → completed
 
 
 
-* Docker / PostgreSQL / Milvus / Elasticsearch / Neo4j 联调；
+* 真实模型下的改写、精排、生成和引用忠实度；容器里 `LLM_API_KEY / EMBEDDING_API_KEY` 仍未配置，回答是 Mock；
 
 * 真实模型下的改写、精排、生成和引用忠实度；
 
@@ -376,16 +400,19 @@ npm run dev
 
 默认访问 `http://localhost:5173`，Vite 会把 `/api`、`/healthz`、`/readyz` 代理到 `http://localhost:8090`。
 
-### 完整基础设施（可选）
+### 完整基础设施（已实测）
 
-
-
+```powershell
+cd "E:\code\AI\AGI项目\AGI-saber"
+$env:JWT_SECRET = "local-development-secret-change-me-123456789"
+docker compose --profile app up -d --build
+docker compose ps
+Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 ```
-cd ..                      # 回到仓库根目录
-docker compose up -d
-```
 
-包含 PostgreSQL、Milvus、Elasticsearch、Kafka、Neo4j。当前机器没有 Docker CLI，这一步未验证。
+已启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsearch:8.17.0`、`neo4j:5.15-community`、`confluentinc/cp-kafka:7.8.0`、`quay.io/coreos/etcd:v3.5.18`、SeaweedFS（S3 兼容，替代已下架的 MinIO 镜像）、`agi-saber-api`。端口：PostgreSQL `5432`、Milvus `19530/9091`、ES `9200`、Neo4j `7474/7687`、Kafka `9092/29092`、S3 API `9000`、API `8090`。
+
+容器内使用 `config/config.docker.yaml`（host 为 compose 服务名）；本地开发仍用 `config/config.yaml`（localhost）。没有模型密钥时，API 正常启动但 `is_mock=true`，这是预期行为。
 
 
 
@@ -450,9 +477,8 @@ docker compose up -d
 │   └── app/tests/             # 105 项测试
 ├── web/                       # Vue 3 前端
 ├── config/                    # YAML 配置
-├── docs/implementation/       # 架构、模块清单、部署文档
-├── cmd/server/                # 早期 Go 实现入口
-├── internal/                  # 早期 Go 实现（迁移对照保留）
+├── docs/architecture/         # Python 架构说明
+├── docs/implementation/       # 模块清单、部署文档
 ├── docker-compose.yml
 └── Dockerfile
 ```
@@ -465,7 +491,7 @@ docker compose up -d
 
 
 
-1. 接真实模型和 PostgreSQL / Milvus，重测 RAG 与 Agent 指标；
+1. 接真实模型密钥，在已联调的 PostgreSQL / Milvus / ES / Neo4j 上重测 RAG 与 Agent 指标；
 
 2. 把 “学习” 场景做完整：课程资料批量导入、复习提纲、错题与薄弱点记录；
 
@@ -483,6 +509,7 @@ docker compose up -d
 
 | 文档                                             | 内容                  |
 | ---------------------------------------------- | ------------------- |
+| [Python 架构说明](docs/architecture/PYTHON_ARCHITECTURE.md) | 入口、分层、请求链路、数据组件 |
 | [架构与排期](docs/implementation/abcd-roadmap.md)   | 架构、模块拆分、14 周排期、验收口径 |
 | [模块完成清单](docs/implementation/module-status.md) | A/B/C/D 已完成、待开发、阻塞项 |
 | [部署与排障](docs/implementation/deployment.md)     | 开发 / 运行环境、配置、诊断顺序   |

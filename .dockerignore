@@ -1,4 +1,4 @@
-# 编译产物（保留 final-agent，Docker 需要拷贝）
+# 本地编译产物
 *.exe
 
 # IDE

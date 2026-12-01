@@ -144,14 +144,6 @@ auth:
   jwt_ttl_hours: 168          # access token 有效期：7 天
   jwt_issuer: "agi-assistant"
 
-# ===== 观测性（当前仅 pprof）=====
-# pprof 会暴露 goroutine 栈、堆、CPU profile 等内部信息，
-# 生产环境默认关闭；开发/排障时打开需同时通过 admin_token 才能访问。
-observability:
-  pprof:
-    enabled: false
-    admin_token: "${PPROF_ADMIN_TOKEN}"    # 开启时必须配置；启动期强制校验
-
 # ===== Skill 广场（GitHub 办公类 skill 爬取）=====
 # enabled=false 时广场只展示内置精选，不访问 GitHub。
 # github_token 可选，用于提升 GitHub 搜索 API 配额（匿名仅 10 次/分钟，配 token 后 30 次/分钟）。

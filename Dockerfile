@@ -1,4 +1,4 @@
-# Python FastAPI 运行镜像；Go 源码仅保留为迁移对照。
+# 纯 Python FastAPI 运行镜像。
 
 FROM python:3.12-slim
 

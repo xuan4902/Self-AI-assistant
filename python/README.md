@@ -121,7 +121,7 @@ Invoke-WebRequest http://127.0.0.1:8090/readyz -UseBasicParsing
 
 ## 7. 当前限制
 
-- 本机无 Docker CLI，PostgreSQL/Milvus/ES/Neo4j 未做容器联调。
+- 已在 Docker Compose 中连通 PostgreSQL/Milvus/ES/Neo4j 并完成读写探针；但无 embedding key，Milvus 记忆投影与真实混合检索尚未产生业务数据。
 - 单进程限流与进程内指标不适用于多实例；多实例需要 Redis 与集中观测。
 - 文档写入幂等依赖“已完成步骤跳过”，尚未接入文档库自身幂等键。
 - 真实模型下的改写、精排、生成和引用忠实度尚未测量。
