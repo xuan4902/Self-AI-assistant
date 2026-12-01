@@ -1,0 +1,9 @@
+# 训练产物不要进 git（模型权重动辄几个 GB）
+saves/
+data/tone_train.jsonl
+data/tone_eval.jsonl
+data/.neutral_cache.json
+raw/*.txt
+raw/*.md
+raw/*.jsonl
+raw/*.docx

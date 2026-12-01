@@ -1,0 +1,18 @@
+FROM ./qwen3-4b-tone-Q4_K_M.gguf
+
+# 语气模型仍然要带项目里同样的 system prompt，否则人设会被基座默认设定覆盖
+SYSTEM """你是简洁的 AI 助手。"""
+
+PARAMETER temperature 0.7
+PARAMETER top_p 0.8
+PARAMETER repeat_penalty 1.05
+PARAMETER num_ctx 4096
+PARAMETER stop "<|im_end|>"
+PARAMETER stop "<|endoftext|>"
+
+TEMPLATE """{{ if .System }}<|im_start|>system
+{{ .System }}<|im_end|>
+{{ end }}{{ if .Prompt }}<|im_start|>user
+{{ .Prompt }}<|im_end|>
+{{ end }}<|im_start|>assistant
+"""

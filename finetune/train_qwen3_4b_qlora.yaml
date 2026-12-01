@@ -1,0 +1,56 @@
+### 语气微调：Qwen3-4B-Instruct-2507 + 4bit QLoRA（RTX 4060 Laptop 8GB 专用）
+### 用法：llamafactory-cli train train_qwen3_4b_qlora.yaml
+### 显存实测预期：约 4.5~5.5 GB（含 Windows WDDM 预留），留出 2GB 余量
+
+### model
+model_name_or_path: Qwen/Qwen3-4B-Instruct-2507   # 也可换成本地路径 E:/models/Qwen3-4B-Instruct-2507
+trust_remote_code: true
+template: qwen3_nothink                          # 25xx 系列 Instruct 用不思考模板，避免输出 思考过程
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+quantization_bit: 4            # QLoRA 关键开关，8GB 显存必须开
+double_quantization: true      # 二次量化，省 ~0.4GB
+lora_rank: 16                  # 秩：语气/文风 8~16 足够，16 是稳妥值
+lora_alpha: 32                 # 惯例 alpha = 2 * rank
+lora_dropout: 0.05
+lora_target: all               # q/k/v/o + gate/up/down 全挂，学风格最有效
+
+### dataset
+dataset: tone_style
+dataset_dir: data              # 相对本 yaml 所在目录；内部读 data/dataset_info.json
+cutoff_len: 1024               # 语气样本多为 50~300 字，1024 足够且省显存
+max_samples: 3000
+overwrite_cache: true
+preprocessing_num_workers: 2
+dataloader_num_workers: 0      # Windows 必须 0，否则易报 pickle 错误
+
+### output
+output_dir: saves/qwen3-4b-tone
+logging_steps: 5
+save_steps: 100
+save_total_limit: 3
+plot_loss: true
+overwrite_output_dir: true
+report_to: none
+
+### train
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 8     # 等效 batch=8
+learning_rate: 1.0e-4              # LoRA 常用 1e-4；学不动降到 5e-5，学过头升到 2e-4
+num_train_epochs: 3.0
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+bf16: true                         # 40 系支持 bf16；若报错改 fp16: true 并把 bf16 删掉
+gradient_checkpointing: true       # 省显存，必开
+optim: paged_adamw_8bit            # 8bit 优化器，省显存
+max_grad_norm: 1.0
+flash_attn: disabled               # Windows 不装 FlashAttention，保持 disabled
+
+### eval（用于判断过拟合：eval_loss 连续两次上升就停）
+val_size: 0.05
+per_device_eval_batch_size: 1
+eval_strategy: steps
+eval_steps: 50
