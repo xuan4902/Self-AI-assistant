@@ -99,6 +99,7 @@ class MemoryService:
         patterns = [
             (r"我(?:叫|的名字是|姓名是)\s*([\u4e00-\u9fffA-Za-z0-9_]{1,20})", "fact", "identity"),
             (r"我(?:在|任职于)\s*([^，。,.!?]{2,30})(?:工作|上班|实习)?", "fact", "employment"),
+            (r"在([^，。,.!?]{2,20}(?:公司|集团|科技|银行|大学|学院|医院|工厂|事务所|工作室))", "fact", "employment"),
             (r"我(?:住在|来自)\s*([^，。,.!?]{2,20})", "fact", "location"),
             (r"我(?:喜欢|偏好|习惯)\s*([^，。,.!?]{1,30})", "preference", "like"),
             (r"我(?:不喜欢|讨厌|不要)\s*([^，。,.!?]{1,30})", "constraint", "dislike"),
@@ -244,27 +245,33 @@ class MemoryService:
             return dict(item)
 
     def recall(self, user_id: str, query: str, top_k: int = 3, token_budget: int | None = None) -> list[dict]:
-        """召回当前用户的有效记忆，并应用数量与 token 预算。"""
+        """召回当前用户的有效记忆：词项相关度与向量排名共同打分，预算内截断。"""
         terms = set(re.findall(r"[\w\u4e00-\u9fff]", query.lower()))
-        candidates = []
+        scores: dict[int, float] = {}
+        local_by_id = {int(item["id"]): item for item in self._long}
         for item in self._long:
             if item["user_id"] != str(user_id) or item.get("quarantined") or item.get("superseded") or item.get("deleted_at"):
                 continue
             if self._expired(item):
                 continue
             content_terms = set(re.findall(r"[\w\u4e00-\u9fff]", item["content"].lower()))
-            score = len(terms & content_terms) + float(item["importance"]) + float(item.get("confidence", 0.6)) * 0.5
-            if score > float(item["importance"]):
-                candidates.append((score, item))
-        candidates.sort(key=lambda value: (value[0], value[1]["id"]), reverse=True)
-        selected_ids: list[int] = []
+            # 字符重合度归一化到 0~1，避免长句天然占优。
+            overlap = len(terms & content_terms) / max(1, len(terms))
+            scores[int(item["id"])] = (
+                2.0 * overlap + 0.6 * _text_similarity(query, item["content"])
+                + float(item["importance"]) + float(item.get("confidence", 0.6)) * 0.5
+            )
+        vector_ids: list[int] = []
         if self.vector_index:
             try:
-                selected_ids.extend(int(value) for value in self.vector_index.search(str(user_id), query, max(top_k * 3, top_k)))
+                vector_ids = [int(value) for value in self.vector_index.search(str(user_id), query, max(top_k * 3, top_k))]
             except Exception:
                 logger.exception("记忆向量候选召回失败，回退到词项召回")
-        selected_ids.extend(int(item["id"]) for _, item in candidates[:max(top_k * 3, top_k)])
-        selected_ids = list(dict.fromkeys(selected_ids))
+        # 向量命中本身就是语义相关的强信号，按排名递减加分而不是直接决定顺序。
+        for rank, memory_id in enumerate(vector_ids):
+            scores[memory_id] = scores.get(memory_id, 0.0) + 1.5 * (0.85 ** rank)
+        ranked = sorted(scores.items(), key=lambda pair: (pair[1], pair[0]), reverse=True)
+        selected_ids = [memory_id for memory_id, _ in ranked[: max(top_k * 3, top_k)]]
         if self.store and selected_ids:
             # 向量或内存索引只提供候选；隔离、替代和删除以数据库当前状态为准。
             authoritative = {
@@ -273,8 +280,7 @@ class MemoryService:
             }
             selected = [authoritative[item_id] for item_id in selected_ids if item_id in authoritative]
         else:
-            local = {int(item["id"]): item for item in self._long}
-            selected = [local[item_id] for item_id in selected_ids if item_id in local]
+            selected = [local_by_id[item_id] for item_id in selected_ids if item_id in local_by_id]
         result: list[dict] = []
         used_tokens = 0
         budget = self.max_tokens if token_budget is None else max(50, token_budget)
@@ -383,6 +389,43 @@ class MemoryService:
     def superseded(self, user_id: str) -> list[dict]:
         """列出指定用户已被替代的记忆。"""
         return [dict(item) for item in self._long if item["user_id"] == str(user_id) and item.get("superseded")]
+
+    def resolve_conflict(self, user_id: str, keep_id: int, drop_ids: list[int] | None = None,
+                         reason: str = "manual") -> dict:
+        """人工裁决冲突：保留一条，其余同组记忆标记为被替代。"""
+        keep = self._find(int(keep_id), str(user_id))
+        if keep is None:
+            return {"ok": False, "error": "memory_not_found"}
+        group = str(keep.get("conflict_group") or "")
+        dropped: list[int] = []
+        with self._lock:
+            if group:
+                peers = [item for item in self._long
+                         if item["user_id"] == str(user_id) and item.get("conflict_group") == group
+                         and int(item["id"]) != int(keep_id) and not item.get("superseded") and not item.get("deleted_at")]
+            else:
+                peers = [item for item in self._long
+                         if item["user_id"] == str(user_id) and int(item["id"]) in {int(value) for value in (drop_ids or [])}]
+            allowed = {int(value) for value in (drop_ids or [])}
+            for item in peers:
+                if allowed and int(item["id"]) not in allowed:
+                    continue
+                item["superseded"] = True
+                item["superseded_at"] = _now()
+                item["updated_at"] = _now()
+                item["conflict_group"] = group or item.get("conflict_group", "")
+                item["supersede_reason"] = f"{reason} -> keep #{int(keep_id)}"
+                self._persist_update(item)
+                dropped.append(int(item["id"]))
+            if keep.get("quarantined"):
+                keep["quarantined"] = False
+                keep["quarantine_reason"] = ""
+            keep["confidence"] = max(float(keep.get("confidence", 0.6)), 0.8)
+            keep["last_confirmed"] = _now()
+            keep["updated_at"] = _now()
+            keep["conflict_group"] = ""
+            self._persist_update(keep)
+        return {"ok": True, "keep": int(keep_id), "dropped": dropped, "conflict_group": group}
 
     def conflicts(self, user_id: str) -> list[dict]:
         """按冲突组聚合仍在生效的记忆，便于人工核对。"""

@@ -61,6 +61,18 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
         user_id, _ = user(request)
         return {"items": services.memory.conflicts(user_id)}
 
+    @app.post("/api/memory/resolve")
+    async def resolve_conflict(request: Request):
+        """人工裁决冲突记忆：保留一条，其余同组记录标记为被替代。"""
+        user_id, _ = user(request)
+        data = await body(request)
+        keep_id = int(data.get("keep_id") or 0)
+        if keep_id <= 0:
+            return PlainTextResponse("keep_id required", status_code=400)
+        drop_ids = [int(value) for value in (data.get("drop_ids") or []) if int(value) > 0]
+        result = services.memory.resolve_conflict(user_id, keep_id, drop_ids, str(data.get("reason") or "manual"))
+        return JSONResponse(result, status_code=200 if result.get("ok") else 404)
+
     @app.post("/api/memory/consolidate")
     async def consolidate(request: Request):
         """手动触发记忆衰减、过期淘汰与近似合并。"""

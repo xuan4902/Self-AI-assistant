@@ -48,7 +48,7 @@ export const useChat = defineStore('chat', {
       if (!msg || this.loading) return
       const sess = useSessions()
       const docs = useDocs()
-      if (!sess.currentId) sess.newSession()
+      if (!sess.currentId) await sess.newSession()
       const sessionId = sess.currentId
 
       sess.addMessage(sessionId, { role: 'user', text: msg })
@@ -59,7 +59,7 @@ export const useChat = defineStore('chat', {
 
       this.loading = true
       this.abort = new AbortController()
-      const body = { message: msg, use_rag: this.ragOn, explicit: true }
+      const body = { message: msg, use_rag: this.ragOn, explicit: true, conversation_id: sessionId }
 
       try {
         const resp = await apiFetch('/api/chat/stream', {
@@ -91,7 +91,7 @@ export const useChat = defineStore('chat', {
         ai.streaming = false
         this.loading = false
         this.abort = null
-        sess.save()
+        sess.refresh()
       }
     },
   },

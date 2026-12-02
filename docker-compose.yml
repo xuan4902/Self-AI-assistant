@@ -11,6 +11,8 @@ services:
       JWT_SECRET: "${JWT_SECRET}"
       LLM_API_KEY: "${LLM_API_KEY:-}"
       EMBEDDING_API_KEY: "${EMBEDDING_API_KEY:-}"
+      EMBEDDING_PROVIDER: "${EMBEDDING_PROVIDER:-remote}"
+      EMBEDDING_DIM: "${EMBEDDING_DIM:-512}"
       TAVILY_API_KEY: "${TAVILY_API_KEY:-}"
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}"
@@ -34,7 +36,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 1G
+          memory: 1536M
     security_opt:
       - no-new-privileges:true
     cap_drop:

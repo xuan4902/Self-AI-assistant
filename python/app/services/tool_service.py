@@ -381,13 +381,53 @@ def _post_pinned(parsed, address: str, payload: dict) -> str:
 
 
 def tavily_tool(api_key: str, api_url: str = "https://api.tavily.com/search") -> Tool:
-    """创建 Tavily 网络搜索工具。"""
+    """创建网络搜索工具：优先 Tavily，未配置 key 时回退 Bing 网页/RSS。"""
+
+    async def bing_fallback(query: str) -> str:
+        """免密钥兜底：先解析网页结果（更贴近搜索词），失败再用 RSS。"""
+        import html as html_lib
+        import re
+        import xml.etree.ElementTree as ET
+
+        headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+        async with httpx.AsyncClient(timeout=20, headers=headers, follow_redirects=True) as client:
+            page = await client.get("https://cn.bing.com/search", params={"q": query})
+            page.raise_for_status()
+        matches = re.findall(
+            r'<li class="b_algo".*?<h2[^>]*><a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', page.text, re.S,
+        )[:5]
+        if matches:
+            lines = []
+            for link, raw_title in matches:
+                title = html_lib.unescape(re.sub("<[^>]+>", "", raw_title)).strip()
+                lines.append(f"**{title}**\n{link}")
+            return "\n\n".join(lines) + "\n\n（来源：Bing 网页搜索，未配置 Tavily key 时的兜底结果）"
+
+        async with httpx.AsyncClient(timeout=20, headers=headers, follow_redirects=True) as client:
+            response = await client.get("https://cn.bing.com/search", params={"q": query, "format": "rss"})
+            response.raise_for_status()
+        try:
+            items = ET.fromstring(response.text).findall(".//item")[:5]
+        except ET.ParseError:
+            items = []
+        if not items:
+            return "搜索未返回结果；可在 https://tavily.com 申请 TAVILY_API_KEY 获得更稳定的联网搜索。"
+        lines = []
+        for item in items:
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            description = (item.findtext("description") or "").strip()
+            lines.append(f"**{title}**\n{description}\n{link}")
+        return "\n\n".join(lines) + "\n\n（来源：Bing RSS）"
 
     async def search(params: dict) -> str:
         """执行搜索并整理答案和来源。"""
+        query = str(params.get("query") or "").strip()
+        if not query:
+            raise RuntimeError("query is required")
         if not api_key or api_key == ".":
-            raise RuntimeError("Tavily API key is not configured")
-        payload = {"api_key": api_key, "query": params["query"], "search_depth": "basic", "max_results": 5}
+            return await bing_fallback(query)
+        payload = {"api_key": api_key, "query": query, "search_depth": "basic", "max_results": 5}
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(api_url, json=payload)
             response.raise_for_status()

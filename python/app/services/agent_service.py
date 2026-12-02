@@ -75,6 +75,7 @@ class Agent:
         graph_settings: dict | None = None,
         rag_settings: dict | None = None,
         planner: Planner | None = None,
+        conversations=None,
     ) -> None:
         """绑定对话所需的检索、记忆、工具、模型和运行仓储。"""
         self.rag = rag
@@ -83,6 +84,7 @@ class Agent:
         self.llm = llm or LLMClient()
         self.skills = skills
         self.documents = documents
+        self.conversations = conversations
         self.runs = runs or _default_runs()
         self.graph_settings = graph_settings or {}
         self.rag_settings = rag_settings or {}
@@ -137,7 +139,7 @@ class Agent:
                 logger.exception("运行心跳更新失败：%s", run_id)
 
     async def process(self, user_id: str, query: str, use_rag: bool = False, run_id: str | None = None,
-                      _streaming: bool = False, request_id: str = "") -> AgentResponse:
+                      _streaming: bool = False, request_id: str = "", conversation_id: str = "") -> AgentResponse:
         """执行完整请求；所有记忆读写都显式携带 user_id。"""
         user_id = str(user_id)
         owned_run = not _streaming
@@ -151,7 +153,7 @@ class Agent:
             timeout_seconds = max(1, int(self.graph_settings.get("max_total_ms", 120000))) / 1000
             try:
                 response = await asyncio.wait_for(
-                    self._process_run(user_id, query, use_rag, run_id, run[1]), timeout=timeout_seconds,
+                    self._process_run(user_id, query, use_rag, run_id, run[1], conversation_id=conversation_id), timeout=timeout_seconds,
                 )
             except TimeoutError:
                 response = AgentResponse(
@@ -166,7 +168,7 @@ class Agent:
                     self.runs.finish(run_id, user_id, "failed")
                     METRICS.inc("agi_runs_total", status="failed")
                 elif not response.interrupted:
-                    self._commit_response(user_id, query, response)
+                    self._commit_response(user_id, query, response, conversation_id)
                     self.runs.finish(run_id, user_id, "completed")
                 else:
                     self.runs.finish(run_id, user_id, "cancelled")
@@ -187,9 +189,10 @@ class Agent:
 
     async def _process_run(self, user_id: str, query: str, use_rag: bool, run_id: str,
                            cancelled: asyncio.Event, event_sink: EventSink | None = None,
-                           token_sink: TokenSink | None = None) -> AgentResponse:
+                           token_sink: TokenSink | None = None, conversation_id: str = "") -> AgentResponse:
         """生成计划并执行，最后检查取消状态和人工审批。"""
-        history = list(self.memory.state(user_id)["short_term"])
+        # 会话历史是服务端事实；没有会话时回退到进程内短期记忆。
+        history = self._conversation_history(user_id, conversation_id) or list(self.memory.state(user_id)["short_term"])
         plan = await self.planner.build(query, use_rag, history)
         self.runs.save_plan(run_id, user_id, plan.to_dict())
         self.runs.record_event(run_id, "plan.created", {"planner": plan.planner, "steps": len(plan.steps)}, user_id=user_id)
@@ -202,6 +205,7 @@ class Agent:
 
         # 先记录用户消息，使本轮偏好提取和上下文组装能看到最新输入。
         self.memory.add_message(user_id, "user", query)
+        self._persist_message(user_id, conversation_id, "user", query, run_id, mode)
         preference = self.memory.state(user_id)["preference"]
         extracted = "；".join(f"{key}={value}" for key, value in preference.items()) if preference else ""
 
@@ -219,7 +223,8 @@ class Agent:
             elif plan_status in {"failed", "partial"}:
                 response.status = "failed"
         else:
-            response = await self._react(user_id, query, extracted, run_id, cancelled, token_sink=token_sink)
+            response = await self._react(user_id, query, extracted, run_id, cancelled,
+                                         token_sink=token_sink, history=history)
             response.plan = plan.to_dict()
         response.run_id = run_id
         response.interrupted = cancelled.is_set()
@@ -227,14 +232,44 @@ class Agent:
             response.status = "cancelled"
         return response
 
-    def _commit_response(self, user_id: str, query: str, response: AgentResponse) -> None:
+    def _commit_response(self, user_id: str, query: str, response: AgentResponse,
+                         conversation_id: str = "") -> None:
         """在运行成功结束时提交助手消息、结构化用户记忆和快照。"""
         self.memory.add_message(user_id, "assistant", response.answer)
+        self._persist_message(user_id, conversation_id, "assistant", response.answer,
+                              response.run_id, response.mode)
         # 只从用户原话抽取事实/偏好/约束，绝不把问题原文当长期记忆。
-        self.memory.remember_user_message(user_id, query, source=f"chat:{response.run_id}")
+        try:
+            self.memory.remember_user_message(user_id, query, source=f"chat:{response.run_id}")
+        except Exception:
+            # 记忆写入失败不能吞掉已经生成的回答。
+            logger.warning("长期记忆写入失败，保留回答与运行记录", exc_info=True)
         self._snapshot(query, response, user_id)
         self.runs.record_event(response.run_id, "run.completed", {"mode": response.mode}, user_id=user_id)
         METRICS.inc("agi_runs_total", status="completed")
+
+    def _conversation_history(self, user_id: str, conversation_id: str) -> list[dict]:
+        """读取最近 10 条服务端消息，转成模型可直接使用的对话历史。"""
+        if not self.conversations or not conversation_id:
+            return []
+        try:
+            messages = self.conversations.messages(str(user_id), conversation_id, limit=10)
+        except Exception:
+            logger.warning("会话历史读取失败，回退到短期记忆", exc_info=True)
+            return []
+        return [{"role": item["role"], "content": item["content"]} for item in messages]
+
+    def _persist_message(self, user_id: str, conversation_id: str, role: str,
+                         content: str, run_id: str, mode: str) -> None:
+        """把消息落到服务端；没有会话或存储故障时不影响回答本身。"""
+        if not self.conversations or not conversation_id:
+            return
+        try:
+            self.conversations.append(str(user_id), conversation_id, role, content, run_id, mode)
+            if role == "user":
+                self.conversations.autotitle(str(user_id), conversation_id, content)
+        except Exception:
+            logger.warning("会话消息持久化失败", exc_info=True)
 
     async def _execute_plan(self, plan: Plan, user_id: str, query: str, run_id: str,
                             history: list[dict], cancelled: asyncio.Event,
@@ -275,7 +310,7 @@ class Agent:
                     return _as_text(inputs["writer"])
                 if "research" in inputs and isinstance(inputs["research"], dict) and inputs["research"].get("results"):
                     return await self._grounded_answer(query, inputs["research"]["results"], token_sink=token_sink)
-                return await self._stream_chat(query, self._memory_prompt(user_id), token_sink=token_sink)
+                return await self._stream_chat(query, self._memory_prompt(user_id, history), token_sink=token_sink)
             if step.action == "save_document":
                 if self.documents is None:
                     raise RuntimeError("document library is not available")
@@ -460,7 +495,8 @@ class Agent:
             await asyncio.sleep(0)
         return answer
 
-    async def stream(self, user_id: str, query: str, use_rag: bool = False, run_id: str | None = None) -> AsyncIterator[tuple[str, dict]]:
+    async def stream(self, user_id: str, query: str, use_rag: bool = False, run_id: str | None = None,
+                     conversation_id: str = "") -> AsyncIterator[tuple[str, dict]]:
         """队列驱动的真流式：模型 token 一产生就转发，取消时取消生成任务。"""
         run_id = run_id or self.open_run(str(user_id))
         state = self._runs.get(run_id)
@@ -483,6 +519,7 @@ class Agent:
 
         task = asyncio.create_task(self._stream_worker(
             str(user_id), query, use_rag, run_id, cancel_event, queue, token_sink, event_sink,
+            conversation_id=conversation_id,
         ))
         cancel_waiter = asyncio.create_task(cancel_event.wait())
         try:
@@ -509,7 +546,7 @@ class Agent:
                     if name == "token":
                         emitted.append(str(data.get("content", "")))
                     if name == "done":
-                        data = self._finalize_stream(user_id, query, run_id, data, final_response, cancel_event)
+                        data = self._finalize_stream(user_id, query, run_id, data, final_response, cancel_event, conversation_id)
                     yield name, data
                     if name == "done":
                         return
@@ -568,7 +605,8 @@ class Agent:
             self._runs.pop(run_id, None)
 
     def _finalize_stream(self, user_id: str, query: str, run_id: str, data: dict,
-                         response: AgentResponse | None, cancel_event: asyncio.Event) -> dict:
+                         response: AgentResponse | None, cancel_event: asyncio.Event,
+                         conversation_id: str = "") -> dict:
         """由 SSE 消费端提交成功结果；取消时绝不写 assistant 记忆。"""
         value = dict(data)
         if cancel_event.is_set() or value.get("status") == "cancelled" or value.get("interrupted"):
@@ -576,13 +614,14 @@ class Agent:
             value.update({"interrupted": True, "status": "cancelled"})
             return value
         if value.get("status") == "completed" and response is not None:
-            self._commit_response(user_id, query, response)
+            self._commit_response(user_id, query, response, conversation_id)
             self.runs.finish(run_id, user_id, "completed")
         return value
 
     async def _stream_worker(self, user_id: str, query: str, use_rag: bool, run_id: str,
                              cancel_event: asyncio.Event, queue: asyncio.Queue,
-                             token_sink: TokenSink, event_sink: EventSink) -> None:
+                             token_sink: TokenSink, event_sink: EventSink,
+                             conversation_id: str = "") -> None:
         """执行一次运行并把 token/步骤/完成事件写入队列。"""
         token = bind_trace(run_id=run_id, user_id=user_id)
         heartbeat = asyncio.create_task(self._heartbeat(user_id, run_id))
@@ -592,7 +631,7 @@ class Agent:
                 response = await asyncio.wait_for(
                     self._process_run(
                         user_id, query, use_rag, run_id, cancel_event,
-                        event_sink=event_sink, token_sink=token_sink,
+                        event_sink=event_sink, token_sink=token_sink, conversation_id=conversation_id,
                     ),
                     timeout=timeout_seconds,
                 )
@@ -645,7 +684,8 @@ class Agent:
             reset_trace(token)
 
     async def _react(self, user_id: str, query: str, extracted: str, run_id: str,
-                     cancelled: asyncio.Event, token_sink: TokenSink | None = None) -> AgentResponse:
+                     cancelled: asyncio.Event, token_sink: TokenSink | None = None,
+                     history: list[dict] | None = None) -> AgentResponse:
         """执行 Thought→Action→Observation 循环；无模型或模型失配时才退回单次工具。"""
         available = self.tools.all(user_id)
         if self.skills:
@@ -756,7 +796,7 @@ class Agent:
             )
             steps.append({"type": "Final Answer", "content": answer})
             return self._response(user_id, query, answer, "react", steps=steps, tool_call=call, extracted=extracted)
-        prompt = self._memory_prompt(user_id)
+        prompt = self._memory_prompt(user_id, history)
         answer = await self._stream_chat(query, prompt, token_sink=token_sink)
         return self._response(user_id, query, answer, "react", extracted=extracted)
 
@@ -794,13 +834,21 @@ class Agent:
             preferences=state["preference"], **kwargs,
         )
 
-    def _memory_prompt(self, user_id: str) -> str:
-        """组合用户偏好和相关长期记忆。"""
+    def _memory_prompt(self, user_id: str, history: list[dict] | None = None) -> str:
+        """组合用户偏好、相关长期记忆和最近对话，保证跨轮指代可解析。"""
         state = self.memory.state(user_id)
         prefs = "；".join(f"{key}={value}" for key, value in state["preference"].items())
         recalled = self.memory.recall(user_id, " ".join(item["content"] for item in state["short_term"][-2:]), 3)
         memories = "\n".join(item["content"] for item in recalled)
-        return f"你是简洁的 AI 助手。\n用户偏好：{prefs}\n相关记忆：{memories}"
+        turns: list[str] = []
+        for item in (history or [])[-6:]:
+            role = "用户" if str(item.get("role")) == "user" else "助手"
+            turns.append(f"{role}：{_clip(str(item.get('content', '')), 300)}")
+        dialogue = "\n".join(turns)
+        base = f"你是简洁的 AI 助手。\n用户偏好：{prefs}\n相关记忆：{memories}"
+        if dialogue:
+            return f"{base}\n最近对话：\n{dialogue}\n回答时结合最近对话，指代不明就先复述你的理解。"
+        return base
 
     def _snapshot(self, query: str, response: AgentResponse, user_id: str) -> None:
         """保存本次任务的轻量运行快照，并写入运行仓储。"""

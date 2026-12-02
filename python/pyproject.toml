@@ -25,6 +25,8 @@ dependencies = [
 
 [project.optional-dependencies]
 test = ["pytest>=8,<10"]
+# 本地 embedding：ONNX 推理，不引入 torch。
+embedding = ["onnxruntime>=1.18,<2", "tokenizers>=0.20,<1"]
 infra = [
   "pymilvus>=2.4,<3",
   "elasticsearch>=8.17,<9",

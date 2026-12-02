@@ -46,6 +46,7 @@ setUnauthorizedHandler(() => {
 function initApp() {
   docs.loadLibrary()
   skills.loadInstalled()
+  sessions.load()
 }
 
 watch(() => auth.loggedIn, (v) => {

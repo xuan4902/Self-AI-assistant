@@ -18,7 +18,7 @@
 
 
 
-![Tests](https://img.shields.io/badge/tests-118%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-118%20passed%20%2B%204%20integration-brightgreen)
 
 
 
@@ -199,11 +199,13 @@
 
 我写了 RAG 和 Agent 的评估脚本，支持 Recall@K、MRR、nDCG、证据覆盖率、引用支撑率、拒答准确率、P50/P95，也输出 JSON/CSV。
 
-当前 RAG 冻结集是 204 条模板生成样本（40 个技术主题 × 4 种问法 + 无答案 + 注入样本），明确标注为 “模板冻结集”，不是人工标注集。基线 `Recall@3=0.9939`、`MRR=0.8242`、`nDCG=0.8685`，但 `+hybrid` 没有在真实 ES/Milvus 上跑过，因此不宣称混合检索收益。引用支撑率只在数据集带 `answer/citations` 标注时计算，没有标注时返回 `None`，不再用 top1 词项包含率冒充引用忠实度。
+真正有信息量的是仓库里原本就有的 `test/test.jsonl.gz`（10,000 条真实掘金 chunk；原始 txt 仅本地保留，避免 9MB 明文进 Git）和 `test/gold.txt`（50 条 query）。但要说清楚：gold 的 chunk 相关性是按源文章顺序派生的 3/2/1，不是人工逐条判定，因此只能做内部对比，不能当外部验收。这一轮把它们灌进 Elasticsearch + Milvus 跑完整消融：BM25 Recall@5 0.288、向量 0.248、RRF 0.316，融合在 chunk 与文章级都最好，但绝对值仍低；结论和局限都写在上面的评估表里，没有拿模板集的 0.99 当业务指标。
+
+204 条模板冻结集仍然保留，但只用于确认“管线没崩”：基线 `Recall@3=0.9939`、`MRR=0.8242`、`nDCG=0.8685`。它明确标注为模板集，不是人工标注集。引用支撑率只在数据集带 `answer/citations` 标注时计算，没有标注时返回 `None`，不再用 top1 词项包含率冒充引用忠实度。
 
 混合检索的各通道只返回自己的排名，由 `RAGEngine` 统一做 RRF，按 `doc_hash:chunk_idx` 去重，并把 `page`、`start_offset` 原样带到引用；不再拿 RRF 分数和本地 0–1 相似度直接排序。
 
-Agent 评估仍是 10 条确定性样例，只证明计划与恢复链路可用，不能代表真实模型的任务成功率。
+Agent 评估仍是 10 条确定性样例，只证明计划与恢复链路可用，不能代表真实模型的任务成功率；端到端问答另用 MiMo 跑 15 条材料内 + 5 条材料外问题，忠实度 1.87/2、引用率 100%、材料外拒答率 100%。
 
 
 
@@ -318,7 +320,7 @@ Kafka 已从 Compose、配置和能力清单中移除：应用没有消费者，
 
 | 项目      | 证据                                                |
 | ------- | ------------------------------------------------- |
-| 后端测试    | `pytest -q`：**118 passed, 1 skipped**，覆盖率 **77.27%**；另跑 PostgreSQL testcontainers：**1 passed** |
+| 后端测试    | `pytest -q`：**118 passed, 4 skipped**，覆盖率 **77.27%**；`RUN_INTEGRATION=1` 另跑 PostgreSQL testcontainers：**4 passed**（RAG outbox、会话分页、记忆落库与冲突裁决） |
 | 质量门禁    | 全量 `mypy app`：**0 errors**；ruff 通过；`pip-audit` 与 npm audit：**0 vulnerabilities** |
 | 容器联调    | 新 Compose 全栈已重建；PG/Milvus/ES/Neo4j/Redis/S3 读写探针通过；API healthy 且非 root |
 | 本地 HTTP | 注册、登录、refresh、聊天、计划预览、运行步骤 / 事件、`/metrics`、`/readyz` 均实测通过   |
@@ -330,31 +332,46 @@ Kafka 已从 Compose、配置和能力清单中移除：应用没有消费者，
 
 代码规模：约 6.3k 行 Python 源码、1.5k 行测试、51 个后端源文件、34 个测试文件。
 
-### 评估结果（只代表链路可用）
+### 评估结果（真实模型 + 真实语料）
 
-| 评估    | 数据        | 结果                                                      |
-| ----- | --------- | ------------------------------------------------------- |
-| RAG   | 204 条模板冻结集  | Recall@3 0.9939 / MRR 0.8242 / nDCG 0.8685 / 证据覆盖率 0.9939 / 拒答准确率 0.8775；P50 1.409ms、P95 1.722ms |
-| RAG + rewrite + rerank | 204 条 | MRR 0.8364 / nDCG 0.8775；P50 1.501ms、P95 1.821ms |
-| RAG + hybrid | 未运行 | 没有 embedding key，不能用容器在线或假向量冒充真实混合检索消融 |
-| Agent | 10 条确定性样例 | 任务成功率 / 计划有效率 / 动作匹配率 = 1.0；平均 4.8 步 |
+**模型链路**：`mimo-v2.6-pro` 非流式一次问答 3.68s；SSE 首 token 2.36s，一轮 19 个 token 块；`is_mock=false`。容器内 `/api/status` 显示 `llm=ok`、`embedding=ok`、`vector=ready`。
 
-模板集与合成集指标不作为业务结论；引用支撑率在没有 `answer/citations` 标注时返回 `None`，不再报 1.0。
+**RAG 检索消融**：语料是仓库 `test/test.jsonl.gz` 的 10,000 条真实掘金 chunk（109 篇文章），评测集是 `test/gold.txt` 的 50 条 query。**标签不是人工逐 chunk 判定**：ground truth 取源文章的全部 chunk，relevance 按 chunk 顺序赋 3/2/1，所以它衡量“能否捞回源文章里的 chunk”，同时报告文章级召回。全部灌入 Elasticsearch + Milvus（BGE-small-zh 512 维，索引耗时 506s）。
+
+| 通道 | Recall@5 | MRR | nDCG@5 | 文章级召回@5 | P50 延迟(ms) |
+| --- | --- | --- | --- | --- | --- |
+| 关键词 BM25 | 0.2880 | 0.7180 | 0.4289 | 0.8200 | 11.8 |
+| 向量 BGE-small | 0.2480 | 0.5223 | 0.3234 | 0.6800 | 19.0 |
+| RRF 融合 | 0.3160 | 0.7140 | 0.4403 | 0.8600 | 0 |
+
+结论：融合在 chunk Recall@5 和文章级召回上都最好（0.316 / 0.86），说明“关键词 + 向量”确实互补；但绝对召回只有 31.6%，BM25 单独 28.8%，都远低于生产可用线。文章级 0.86 说明“找对文章”问题不大，真正丢分在“精确到 chunk”。向量单独最弱（0.248），小模型对长尾技术实体不敏感。这是一次真实消融，不用模板集的 0.99 冒充；权重网格（1:0.3 / 1:0.5 / 0.7:1 等）也跑过，没有稳定增益，因此保留等权 RRF。
+
+**端到端问答**：用 MiMo 在检索到的 3 条材料上作答，另一个 MiMo 评审按固定 rubric 打分；15 条材料内问题 + 5 条材料外问题。
+
+| 指标 | 数值 |
+| --- | --- |
+| 忠实度均值(0-2) | 1.87 |
+| 完全忠实占比 | 86.7% |
+| 相关性均值(0-2) | 2.00 |
+| 引用标注率 | 100% |
+| 回答 P50 延迟 | 19.4s |
+| 材料外拒答率 | 100% |
+
+复现：先 `python evaluation/real_rag_benchmark.py`（首次建 10k 索引约 8.5 分钟），再 `python evaluation/real_qa_benchmark.py`；结果落在 `reports/rag_benchmark.md`、`reports/qa_benchmark.md`。
+
+旧的 204 条模板冻结集仍保留为链路回归（Recall@3 0.9939），但它只证明管线不崩，不作为模型质量结论。
+
+这套数字的定位要说清楚：它证明了“真模型、真索引、真检索、真生成”都跑通，也暴露了检索绝对质量不足。它不等于生产验收：query 只有 50 条、标签是文章派生而非人工、评审模型与回答模型同源、没有压测与多租户数据。拿它做版本对比可以，拿它对客户承诺“检索准确率 80%+”不行。
 
 ### 还没完成
 
 
 
-* 真实模型下的改写、精排、生成和引用忠实度；容器里 `LLM_API_KEY / EMBEDDING_API_KEY` 仍未配置，回答是 Mock；
-
-* 人工标注的 RAG/Agent 评估集，以及 `+hybrid` 在真实 ES/Milvus 上的消融；
-
+* 向量质量：bge-small-zh 单独只有 0.248 Recall@5，低于 BM25；融合能到 0.316，但离可用线还远，换 bge-base / 领域微调后再谈“混合检索够用”；
+* RAG 改写与精排的真实增益：脚本已能跑，但本轮只验证了检索三通道与生成忠实度，没有单独做 rewrite/rerank 消融；
 * 生活场景的日程、待办、主动提醒；
-
 * Neo4j 图检索（当前只有记忆节点投影）、GitHub Skill 安装（当前只有 7 个内置模板）；
-
 * OTel 的持久化与可视化后端（当前真实 trace 已到 collector，但 exporter 为 debug，未接 Jaeger/Tempo）；
-
 * 多副本压力测试和 PostgreSQL refresh 并发轮换压测（当前只验证了代码约束和单机依赖）。
 
 
@@ -456,10 +473,15 @@ Compose 启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsear
 | `S3_SECRET_KEY`     | Docker 是 | SeaweedFS S3 密钥，缺失直接失败           |
 | `AGI_ENV`           | 否  | `development` 使用 SQLite；缺省为生产模式 |
 | `AGI_CONFIG`        | 否  | YAML 配置路径                       |
-| `LLM_API_KEY`       | 可选 | 不配置时返回 Mock 回答                  |
-| `EMBEDDING_API_KEY` | 可选 | 向量检索和 Milvus 投影需要               |
-| `TAVILY_API_KEY`    | 可选 | `search_web` 真实搜索需要             |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | 可选 | 配置后导出 OpenTelemetry span；不配置为 no-op |
+| `LLM_API_KEY`       | 可选 | 小米 MiMo key；不配置时返回 Mock 回答       |
+| `EMBEDDING_PROVIDER` | 否 | `local`（默认，无需 key）或 `remote` |
+| `EMBEDDING_API_KEY` | 否 | 仅 `remote` 时需要；本地 BGE 方案留空即可 |
+| `TAVILY_API_KEY`    | 可选 | `search_web` 真实搜索需要；不配置时回退 Bing RSS |
+
+**两把 key 怎么拿**
+
+- `TAVILY_API_KEY`：打开 https://tavily.com 注册（GitHub/邮箱均可），登录后进入 Dashboard → API Keys → 复制 `tvly-` 开头的 key。免费额度约每月 1,000 credits，单次 `search_web` 通常消耗 1 credit。把 key 写进 `.env` 的 `TAVILY_API_KEY=`，再 `docker compose --profile app up -d api` 让容器重载。
+- `EMBEDDING_API_KEY`：本项目默认不需要。embedding 走容器内置的 `BAAI/bge-small-zh-v1.5`（ONNX，512 维），`EMBEDDING_PROVIDER=local`、`EMBEDDING_API_KEY` 留空即可。只有你想换成云端向量服务（如 SiliconFlow、阿里云百炼、OpenAI）时才需要：在对应控制台创建 key，把 `EMBEDDING_PROVIDER=remote`、`EMBEDDING_API_URL`、`EMBEDDING_MODEL`、`EMBEDDING_DIM` 一并配置，维度必须与 Milvus 集合一致。
 
 启动时强校验端口、密钥长度、`chunk_overlap < chunk_size`、召回 / 改写 / 重排参数、记忆阈值、重试超时和熔断阈值；非法配置直接失败。
 
@@ -478,9 +500,10 @@ Compose 启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsear
 | 类别    | 接口                                                                                                                           |
 | ----- | ---------------------------------------------------------------------------------------------------------------------------- |
 | 对话    | `POST /api/chat`、`POST /api/chat/stream`、`POST /api/chat/cancel`                                                             |
+| 会话    | `GET/POST /api/conversations`、`GET/PATCH/DELETE /api/conversations/{id}`（服务端历史，支持 `before_id` 翻页）                        |
 | 计划与运行 | `POST /api/plan/preview`、`GET /api/runs`、`GET /api/runs/{id}/steps`、`GET /api/runs/{id}/events`、`POST /api/runs/{id}/resume` |
 | 学习资料  | `POST /api/upload`、`GET /api/documents/`、`POST /api/documents/`                                                              |
-| 个人记忆  | `GET /api/memory/conflicts`、`POST /api/memory/consolidate`、`GET /api/projection/status`、`POST /api/projection/reconcile`     |
+| 个人记忆  | `GET /api/memory/conflicts`、`POST /api/memory/resolve`、`POST /api/memory/consolidate`、`GET /api/projection/status`、`POST /api/projection/reconcile`     |
 | 工具    | `GET /api/tools/audit`、`POST /api/tools/call`、`GET /api/tools/approvals/{id}`、`POST /api/tools/approvals/{id}/grant`         |
 
 完整参数和返回结构见 [python/README.md](python/README.md)。
@@ -501,8 +524,8 @@ Compose 启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsear
 │   ├── app/crud/              # 用户、运行、PostgreSQL/SQLite 仓储
 │   ├── app/core/              # 配置、装配、指标、追踪、限流
 │   ├── app/evaluation/        # RAG / Agent 评估脚本
-│   ├── evaluation/            # 数据集与结果
-│   └── app/tests/             # 118 项单测 + 1 项 PostgreSQL 集成测试（需 Docker）
+│   ├── evaluation/            # 真实 10k 基准与问答评测脚本
+│   └── app/tests/             # 118 项单测 + 4 项 PostgreSQL 集成测试（需 Docker）
 ├── web/                       # Vue 3 前端
 ├── config/                    # YAML 配置
 ├── docs/architecture/         # Python 架构说明
@@ -519,7 +542,7 @@ Compose 启动：`postgres:16-alpine`、`milvusdb/milvus:v2.4.17`、`elasticsear
 
 
 
-1. 接真实模型密钥，在已联调的 PostgreSQL / Milvus / ES / Neo4j 上重测 RAG 与 Agent 指标；
+1. 换更强的中文向量模型（bge-base 或领域微调），并单独做 rewrite / rerank 消融，确认能否超过 BM25；
 
 2. 把 “学习” 场景做完整：课程资料批量导入、复习提纲、错题与薄弱点记录；
 

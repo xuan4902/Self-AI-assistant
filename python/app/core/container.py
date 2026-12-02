@@ -11,6 +11,7 @@ from app.core.database import connect_hybrid_index, connect_postgres
 from app.core.settings import Settings
 from app.crud.runs import PostgresRunRepository, SQLiteRunRepository
 from app.services.agent_service import Agent
+from app.services.conversation_service import ConversationService
 from app.services.document_service import DocumentLibrary, PostgresDocumentLibrary
 from app.services.hybrid_service import EmbeddingClient
 from app.services.llm_service import LLMClient
@@ -41,6 +42,7 @@ class BackendServices:
     workers: list[Any]
     store: Any | None = None
     neo4j: Any | None = None
+    conversations: ConversationService | None = None
 
     def status(self, user_id: str) -> dict:
         """汇总用户记忆、RAG、模型、工具和基础设施状态。"""
@@ -48,13 +50,17 @@ class BackendServices:
         previews = [{"id": item["id"], "content": item["content"][:60]} for item in self.rag.chunks(user_id)]
         llm_cfg = _section(self.settings, "llm")
         embedding = _section(self.settings, "embedding")
+        embedding_model = embedding.get("model", "")
+        if str(embedding.get("provider", "")) == "local":
+            embedding_model = embedding.get("local_model", "") or embedding_model
         return {
             "rag_loaded": self.rag.loaded, "rag_mode": self.rag.mode, "rag_chunks": previews,
             "rag": {"loaded": self.rag.loaded, "mode": self.rag.mode, "chunks": previews},
             "short_term_count": len(state["short_term"]), "long_term_count": len(state["long_term"]),
             "preferences": state["preference"], "tools_count": len(self.tools.all(user_id)),
             "llm_model": llm_cfg.get("model", ""),
-            "embedding_model": embedding.get("model", ""), "is_mock": not self.llm.available,
+            "embedding_model": embedding_model, "embedding_dim": int(embedding.get("dim", 0) or 0),
+            "is_mock": not self.llm.available,
             "infrastructure": dict(self.infrastructure),
             "projection": self.memory.projection_status(),
             "workers": [worker.target for worker in self.workers],
@@ -174,9 +180,10 @@ def build_services(settings: Settings, data_dir: Path | str = ".data") -> Backen
         runs = PostgresRunRepository(postgres_store)
     else:
         runs = SQLiteRunRepository(root / "runs.sqlite3")
+    conversations = ConversationService(postgres_store)
     agent = Agent(
         rag, memory, tools, llm, skills, documents, runs=runs,
-        graph_settings=harness_cfg, rag_settings=rag_cfg,
+        graph_settings=harness_cfg, rag_settings=rag_cfg, conversations=conversations,
     )
     infrastructure = {"postgres": "connected" if postgres_store else "disconnected",
                       "milvus": "disconnected", "elasticsearch": "disconnected",
@@ -194,12 +201,15 @@ def build_services(settings: Settings, data_dir: Path | str = ".data") -> Backen
         embedder = EmbeddingClient(
             str(embedding_cfg.get("api_url", "")), str(embedding_cfg.get("api_key", "")),
             str(embedding_cfg.get("model", "")),
+            provider=str(embedding_cfg.get("provider", "")),
+            local_model=str(embedding_cfg.get("local_model", "")),
+            dimension=int(embedding_cfg.get("dim", 0) or 0),
         )
         if embedder.available:
             try:
                 milvus_projector = MilvusProjector(
                     f"http://{milvus_cfg.get('host', 'localhost')}:{milvus_cfg.get('port', 19530)}",
-                    int(rag_cfg.get("rag_milvus_dim", 2048)), embedder,
+                    int(rag_cfg.get("rag_milvus_dim", 512)), embedder,
                 )
                 workers.append(ProjectionWorker(postgres_store, "milvus", milvus_projector))
                 memory.vector_index = milvus_projector
@@ -218,6 +228,7 @@ def build_services(settings: Settings, data_dir: Path | str = ".data") -> Backen
     return BackendServices(
         rag, memory, tools, skills, documents, agent, llm,
         infrastructure, settings, workers, postgres_store, neo4j_projector,
+        conversations=conversations,
     )
 
 

@@ -1,6 +1,9 @@
 # Build artifacts
 /dist/
 .data/
+python/.data/
+# 本地 embedding 模型（约 96MB，由 scripts/export_bge_onnx.py 生成，不进 Git）
+python/.models/
 
 # Browser test artifacts
 web/test-results/
@@ -29,3 +32,6 @@ __pycache__/
 *.egg-info/
 .venv/
 .coverage
+
+# 10k 评测语料以 gzip 形式入库，原始 txt 仅本地保留
+test/test.txt

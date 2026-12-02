@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import threading
+from pathlib import Path
 
 import httpx
 
@@ -15,33 +17,60 @@ class EmbeddingDimensionError(ValueError):
 
 
 class EmbeddingClient:
-    """调用 OpenAI 兼容的向量接口；配置不完整时返回空向量。"""
-    def __init__(self, api_url: str, api_key: str, model: str) -> None:
-        """保存向量接口地址、密钥和模型名。"""
+    """统一封装远程 OpenAI 兼容向量接口和本地 ONNX 模型。"""
+
+    def __init__(self, api_url: str = "", api_key: str = "", model: str = "",
+                 provider: str = "", local_model: str = "", dimension: int = 0) -> None:
+        """按 provider 决定走本地模型还是远程接口；本地模型延迟加载。"""
         self.api_url, self.api_key, self.model = api_url, api_key, model
+        self.provider = (provider or ("remote" if api_url else "local")).strip().lower()
+        self.local_model = local_model
+        self.declared_dimension = int(dimension or 0)
+        self._local = None
+        self._lock = threading.Lock()
 
     @property
     def available(self) -> bool:
-        """判断向量服务配置是否可用。"""
+        """本地模式检查模型目录；远程模式要求地址、密钥和模型名齐全。"""
+        if self.provider == "local":
+            return bool(self.local_model) and (Path(self.local_model) / "model.onnx").exists()
         return bool(self.api_url and self.api_key and self.api_key != "." and self.model)
 
+    @property
+    def dimension(self) -> int:
+        """返回实际模型维度；本地模型首次调用时探测。"""
+        if self.provider == "local":
+            return self._ensure_local().dimension
+        return self.declared_dimension
+
+    def _ensure_local(self):
+        """延迟加载本地模型，避免未启用向量检索时占用内存。"""
+        if self._local is None:
+            with self._lock:
+                if self._local is None:
+                    from app.services.embedding import LocalOnnxEmbedder
+
+                    self._local = LocalOnnxEmbedder(self.local_model)
+        return self._local
+
     def embed(self, text: str) -> list[float]:
-        """请求单条文本向量；未配置服务时返回空列表。"""
-        if not self.available:
-            return []
-        response = httpx.post(
-            self.api_url, headers={"Authorization": f"Bearer {self.api_key}"},
-            json={"model": self.model, "input": text}, timeout=30,
-        )
-        response.raise_for_status()
-        return [float(value) for value in response.json()["data"][0]["embedding"]]
+        """单条文本向量；未配置时返回空列表。"""
+        return self.embed_many([text])[0] if self.available else []
 
     def embed_many(self, texts: list[str]) -> list[list[float]]:
-        """一次请求多条文本向量，避免逐块 HTTP 把 P95 拉爆。"""
+        """批量向量化；本地模式按批大小切分，避免一次占用过多内存。"""
         if not texts:
             return []
         if not self.available:
             return [[] for _ in texts]
+        if self.provider == "local":
+            model, batch_size = self._ensure_local(), 32
+            vectors: list[list[float]] = []
+            for start in range(0, len(texts), batch_size):
+                vectors.extend(model.embed_many(texts[start:start + batch_size]))
+            if len(vectors) != len(texts):
+                raise ValueError(f"embedding count mismatch: {len(vectors)} != {len(texts)}")
+            return vectors
         response = httpx.post(
             self.api_url, headers={"Authorization": f"Bearer {self.api_key}"},
             json={"model": self.model, "input": texts}, timeout=60,
@@ -58,7 +87,7 @@ class EmbeddingClient:
 class HybridIndex:
     """独立管理两类索引，任一后端故障都不阻断另一条检索链路。"""
     def __init__(self, elastic=None, milvus=None, embedding: EmbeddingClient | None = None,
-                 dimension: int = 2048, rrf_k: int = 60, probe_dimension: bool = True) -> None:
+                 dimension: int = 512, rrf_k: int = 60, probe_dimension: bool = True) -> None:
         """绑定检索后端，并按需创建索引集合。"""
         self.elastic, self.milvus, self.embedding, self.dimension = elastic, milvus, embedding, dimension
         self.rrf_k = max(1, int(rrf_k))
@@ -87,11 +116,24 @@ class HybridIndex:
                 raise EmbeddingDimensionError(
                     f"embedding dimension {len(probe)} != configured rag_milvus_dim {self.dimension}"
                 )
+        index_params = self.milvus.prepare_index_params()
+        index_params.add_index(field_name="vector", index_type="AUTOINDEX", metric_type="COSINE")
         if not self.milvus.has_collection("rag_chunks"):
-            self.milvus.create_collection(
-                collection_name="rag_chunks", dimension=self.dimension, primary_field_name="id",
-                id_type="string", vector_field_name="vector", enable_dynamic_field=True,
+            # MilvusClient 的 fast-create 不会给 VARCHAR 主键补 max_length，显式 schema 才稳定。
+            from pymilvus import CollectionSchema, DataType, FieldSchema
+            schema = CollectionSchema(
+                [
+                    FieldSchema("id", DataType.VARCHAR, is_primary=True, max_length=128),
+                    FieldSchema("vector", DataType.FLOAT_VECTOR, dim=self.dimension),
+                ],
+                enable_dynamic_field=True,
             )
+            self.milvus.create_collection(
+                collection_name="rag_chunks", schema=schema, index_params=index_params,
+            )
+        elif not self.milvus.list_indexes("rag_chunks"):
+            # 上次创建在索引阶段中断时集合已存在，这里补索引而不是让检索永久失败。
+            self.milvus.create_index("rag_chunks", index_params)
         self.vector_ready = True
 
     @classmethod
@@ -119,9 +161,15 @@ class HybridIndex:
         if not elastic and not milvus:
             return None
         embedding_cfg = _section(settings, "embedding")
-        embedding = EmbeddingClient(str(embedding_cfg.get("api_url", "")), str(embedding_cfg.get("api_key", "")), str(embedding_cfg.get("model", "")))
+        embedding = EmbeddingClient(
+            str(embedding_cfg.get("api_url", "")), str(embedding_cfg.get("api_key", "")),
+            str(embedding_cfg.get("model", "")),
+            provider=str(embedding_cfg.get("provider", "")),
+            local_model=str(embedding_cfg.get("local_model", "")),
+            dimension=int(embedding_cfg.get("dim", 0) or 0),
+        )
         rag_cfg = _section(settings, "rag")
-        dimension = int(rag_cfg.get("rag_milvus_dim", 2048))
+        dimension = int(rag_cfg.get("rag_milvus_dim", 512))
         rrf_k = int(rag_cfg.get("rrf_constant_k", 60))
         try:
             return cls(elastic, milvus, embedding, dimension, rrf_k)

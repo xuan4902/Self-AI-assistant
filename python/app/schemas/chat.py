@@ -8,6 +8,7 @@ class ChatRequest(BaseModel):
     message: str = Field(default="", min_length=1, max_length=4000)
     use_rag: bool = False
     explicit: bool = False
+    conversation_id: str = Field(default="", max_length=64)
 
     @field_validator("message")
     @classmethod

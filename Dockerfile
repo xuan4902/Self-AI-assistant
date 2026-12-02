@@ -8,16 +8,20 @@ ARG PIP_INDEX_URL=https://pypi.org/simple
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    AGI_CONFIG=/app/config/config.docker.yaml
+    AGI_CONFIG=/app/config/config.docker.yaml \
+    EMBEDDING_LOCAL_MODEL=/app/models/bge-small-zh-v1.5
 
 WORKDIR /app
 
 COPY python/pyproject.toml /app/python/pyproject.toml
 COPY python/app /app/python/app
 RUN PIP_INDEX_URL="${PIP_INDEX_URL}" PIP_DEFAULT_TIMEOUT=60 \
-    python -m pip install --no-cache-dir "/app/python[infra]"
+    python -m pip install --no-cache-dir "/app/python[infra,embedding]"
 
 COPY config /app/config
+
+# 本地向量模型随镜像提供，运行时不访问 HuggingFace；模型文件不进入 Git。
+COPY python/.models/bge-small-zh-v1.5 /app/models/bge-small-zh-v1.5
 
 RUN useradd --create-home --uid 10001 agi \
     && mkdir -p /app/.data \

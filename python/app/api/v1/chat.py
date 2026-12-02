@@ -27,6 +27,7 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
         response = await services.agent.process(
             user_id, payload.message, payload.use_rag,
             request_id=getattr(request.state, "request_id", ""),
+            conversation_id=payload.conversation_id,
         )
         return response.to_dict()
 
@@ -36,7 +37,7 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
         user_id, _ = user(request)
         data = await body(request)
         payload = _chat_request(data)
-        message, use_rag = payload.message, payload.use_rag
+        message, use_rag, conversation_id = payload.message, payload.use_rag, payload.conversation_id
 
         async def events():
             """按前端约定顺序生成对话事件。"""
@@ -44,7 +45,7 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
             run_id = services.agent.open_run(user_id, getattr(request.state, "request_id", ""))
             try:
                 yield _sse("start", {"message": message, "run_id": run_id})
-                async for name, payload in services.agent.stream(user_id, message, use_rag, run_id=run_id):
+                async for name, payload in services.agent.stream(user_id, message, use_rag, run_id=run_id, conversation_id=conversation_id):
                     yield _sse(name, payload)
             finally:
                 services.agent.abort_run(user_id, run_id)
@@ -63,7 +64,10 @@ def register_routes(app: FastAPI, issuer: TokenIssuer, services: BackendServices
 def _chat_request(data: dict) -> ChatRequest:
     """把 Pydantic 校验错误映射为稳定的 400/413，而不是落到兜底 500。"""
     try:
-        return ChatRequest(message=str(data.get("message", "")), use_rag=bool(data.get("use_rag", False)))
+        return ChatRequest(
+            message=str(data.get("message", "")), use_rag=bool(data.get("use_rag", False)),
+            conversation_id=str(data.get("conversation_id") or "")[:64],
+        )
     except ValidationError as error:
         if any(item.get("type") == "string_too_long" for item in error.errors()):
             raise AuthError("payload_too_large", "消息长度超过限制") from None

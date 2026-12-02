@@ -111,6 +111,17 @@ class PostgresStore:
                 endpoint TEXT, prompt_template TEXT, params JSONB NOT NULL DEFAULT '[]',
                 enabled BOOLEAN NOT NULL DEFAULT FALSE, installed_at TIMESTAMP DEFAULT NOW(),
                 PRIMARY KEY (user_id, skill_id))""",
+            """CREATE TABLE IF NOT EXISTS conversations (
+                id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '新对话',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())""",
+            "CREATE INDEX IF NOT EXISTS idx_conversations_user ON conversations (user_id, updated_at DESC)",
+            """CREATE TABLE IF NOT EXISTS conversation_messages (
+                id BIGSERIAL PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                user_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+                run_id TEXT NOT NULL DEFAULT '', mode TEXT NOT NULL DEFAULT '',
+                meta JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                CONSTRAINT conversation_messages_role_check CHECK (role IN ('user', 'assistant', 'system')) )""",
+            "CREATE INDEX IF NOT EXISTS idx_conversation_messages ON conversation_messages (conversation_id, id)",
             """CREATE TABLE IF NOT EXISTS memory_outbox (
                 id BIGSERIAL PRIMARY KEY, event_id UUID NOT NULL UNIQUE, aggregate_id BIGINT NOT NULL,
                 user_id TEXT NOT NULL, aggregate_version BIGINT NOT NULL, event_type TEXT NOT NULL,
@@ -339,7 +350,7 @@ class PostgresStore:
                 "INSERT INTO long_term_memory (user_id,content,importance,embedding,category,tags,slot_hint,"
                 "supersedes,content_hash,embedding_model,embedding_revision,source,confidence,source_trust,"
                 "valid_until,last_confirmed,conflict_group) "
-                "VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULLIF(%s,'')::timestamptz,NULLIF(%s,'')::timestamptz,NULLIF(%s,'')) RETURNING id",
+                "VALUES (%s,%s,%s,%s::jsonb,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULLIF(%s,'')::timestamptz,NULLIF(%s,'')::timestamptz,COALESCE(NULLIF(%s,''),'')) RETURNING id",
                 (item["user_id"], item["content"], item["importance"], json.dumps(item["embedding"]),
                  item["category"], item["tags"], item["slot_hint"] or None, item["supersedes"],
                  item["content_hash"], item["embedding_model"], item["embedding_revision"], item.get("source", "manual"),
@@ -557,6 +568,109 @@ class PostgresStore:
         if row is None:
             raise KeyError(f"version not found: {version_id}")
         return _json_ready(dict(row))
+
+    # 会话与消息：对话历史是产品状态，必须落在服务端而不是浏览器
+    def create_conversation(self, user_id: str, title: str = "") -> dict:
+        """新建会话并返回可直接序列化的元数据。"""
+        conversation_id = uuid4().hex
+        title = (title or "新对话").strip()[:80] or "新对话"
+        with self.connection() as connection:
+            connection.execute(
+                "INSERT INTO conversations (id,user_id,title) VALUES (%s,%s,%s)",
+                (conversation_id, str(user_id), title),
+            )
+        return {"id": conversation_id, "title": title}
+
+    def list_conversations(self, user_id: str, limit: int = 50, offset: int = 0) -> list[dict]:
+        """列出会话，附带消息数和最后一条消息摘要，避免前端逐条拉取。"""
+        with self.connection() as connection:
+            rows = connection.execute(
+                """SELECT c.id, c.title, c.created_at, c.updated_at,
+                          COALESCE(m.message_count, 0) AS message_count,
+                          COALESCE(m.last_message, '') AS last_message
+                   FROM conversations c
+                   LEFT JOIN LATERAL (
+                     SELECT COUNT(*) AS message_count,
+                            (SELECT content FROM conversation_messages
+                             WHERE conversation_id=c.id ORDER BY id DESC LIMIT 1) AS last_message
+                     FROM conversation_messages WHERE conversation_id=c.id
+                   ) m ON TRUE
+                   WHERE c.user_id=%s ORDER BY c.updated_at DESC LIMIT %s OFFSET %s""",
+                (str(user_id), max(1, min(int(limit), 200)), max(0, int(offset))),
+            ).fetchall()
+        return [_json_ready(dict(row)) for row in rows]
+
+    def get_conversation(self, user_id: str, conversation_id: str) -> dict | None:
+        """按用户读取会话，跨用户访问返回 None。"""
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT id,title,created_at,updated_at FROM conversations WHERE id=%s AND user_id=%s",
+                (conversation_id, str(user_id)),
+            ).fetchone()
+        return _json_ready(dict(row)) if row else None
+
+    def rename_conversation(self, user_id: str, conversation_id: str, title: str) -> bool:
+        """修改标题；空标题拒绝，避免产生无法识别的会话。"""
+        title = (title or "").strip()[:80]
+        if not title:
+            return False
+        with self.connection() as connection:
+            cursor = connection.execute(
+                "UPDATE conversations SET title=%s, updated_at=NOW() WHERE id=%s AND user_id=%s",
+                (title, conversation_id, str(user_id)),
+            )
+            return cursor.rowcount > 0
+
+    def delete_conversation(self, user_id: str, conversation_id: str) -> bool:
+        """删除会话及其消息；外键级联保证不留孤儿消息。"""
+        with self.connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM conversations WHERE id=%s AND user_id=%s", (conversation_id, str(user_id)),
+            )
+            return cursor.rowcount > 0
+
+    def append_conversation_message(self, conversation_id: str, user_id: str, role: str,
+                                    content: str, run_id: str = "", mode: str = "",
+                                    meta: dict | None = None) -> dict:
+        """追加一条消息并刷新会话时间；内容为空时仍允许，避免前端丢占位。"""
+        with self.connection() as connection:
+            row = connection.execute(
+                """INSERT INTO conversation_messages (conversation_id,user_id,role,content,run_id,mode,meta)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id,created_at""",
+                (conversation_id, str(user_id), role, str(content), run_id, mode,
+                 json.dumps(meta or {}, ensure_ascii=False)),
+            ).fetchone()
+            connection.execute("UPDATE conversations SET updated_at=NOW() WHERE id=%s", (conversation_id,))
+        return {"id": int(row["id"]) if row else 0, "created_at": _json_ready(row["created_at"]) if row else ""}
+
+    def list_conversation_messages(self, user_id: str, conversation_id: str,
+                                   limit: int = 30, before_id: int | None = None) -> list[dict]:
+        """按时间正序返回最近若干条消息，支持用 before_id 向前翻页。"""
+        limit = max(1, min(int(limit), 100))
+        with self.connection() as connection:
+            if before_id:
+                rows = connection.execute(
+                    """SELECT id,role,content,run_id,mode,meta,created_at FROM conversation_messages
+                       WHERE conversation_id=%s AND user_id=%s AND id < %s
+                       ORDER BY id DESC LIMIT %s""",
+                    (conversation_id, str(user_id), int(before_id), limit),
+                ).fetchall()
+            else:
+                rows = connection.execute(
+                    """SELECT id,role,content,run_id,mode,meta,created_at FROM conversation_messages
+                       WHERE conversation_id=%s AND user_id=%s ORDER BY id DESC LIMIT %s""",
+                    (conversation_id, str(user_id), limit),
+                ).fetchall()
+        return [_json_ready(dict(row)) for row in reversed(rows)]
+
+    def conversation_turn_count(self, user_id: str, conversation_id: str) -> int:
+        """统计用户消息数，用于生成首条标题后不再覆盖。"""
+        with self.connection() as connection:
+            row = connection.execute(
+                "SELECT COUNT(*) AS total FROM conversation_messages WHERE conversation_id=%s AND user_id=%s AND role='user'",
+                (conversation_id, str(user_id)),
+            ).fetchone()
+        return int(row["total"]) if row else 0
 
 
 _DOCUMENT_SELECT = """SELECT d.id,d.title,d.doc_type,d.source,d.status,d.created_by,d.created_at,d.updated_at,
