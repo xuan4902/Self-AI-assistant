@@ -2,7 +2,7 @@
 ### 注意：合并必须用未量化的基座（不要指向 4bit 量化版），合并完约 8 GB 磁盘
 
 ### model
-model_name_or_path: Qwen/Qwen3-4B-Instruct-2507
+model_name_or_path: E:/models/Qwen3-4B-Instruct-2507
 adapter_name_or_path: saves/qwen3-4b-tone
 template: qwen3_nothink
 trust_remote_code: true

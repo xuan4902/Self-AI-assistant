@@ -1,0 +1,49 @@
+### 冒烟测试：只验证「能不能跑起来」，不验证效果
+### 用 60 条样本跑 30 步，15 分钟内出结果；不 OOM、loss 在动，就说明全链路没问题
+### 用法：llamafactory-cli train train_smoke.yaml
+
+### model
+model_name_or_path: E:/models/Qwen3-4B-Instruct-2507
+trust_remote_code: true
+template: qwen3_nothink
+
+### method
+stage: sft
+do_train: true
+finetuning_type: lora
+quantization_bit: 4
+double_quantization: true
+lora_rank: 16
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target: all
+
+### dataset
+dataset: tone_style
+dataset_dir: data
+cutoff_len: 1024
+max_samples: 60
+overwrite_cache: true
+preprocessing_num_workers: 2
+dataloader_num_workers: 0
+
+### output
+output_dir: saves/smoke
+logging_steps: 1
+save_steps: 30
+plot_loss: true
+overwrite_output_dir: true
+report_to: none
+
+### train
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 2
+learning_rate: 1.0e-4
+max_steps: 30
+lr_scheduler_type: cosine
+warmup_ratio: 0.1
+bf16: true
+gradient_checkpointing: true
+optim: paged_adamw_8bit
+max_grad_norm: 1.0
+flash_attn: disabled

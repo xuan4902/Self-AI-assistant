@@ -19,7 +19,7 @@ from typing import Any
 import torch
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, TextIteratorStreamer
 
@@ -58,8 +58,13 @@ def build_prompt(messages: list[dict[str, str]]) -> str:
 
 
 @app.get("/v1/models")
-def models() -> dict[str, Any]:
-    return {"object": "list", "data": [{"id": STATE.get("model_name", "local-tone"), "object": "model"}]}
+def models() -> Any:
+    # 必须显式带 charset=utf-8：Windows PowerShell 5.1 的 Invoke-RestMethod 在
+    # Content-Type 没有 charset 时会按 ISO-8859-1 解码，中文全变乱码。
+    return JSONResponse(
+        content={"object": "list", "data": [{"id": STATE.get("model_name", "local-tone"), "object": "model"}]},
+        media_type="application/json; charset=utf-8",
+    )
 
 
 @app.post("/v1/chat/completions")
@@ -87,14 +92,14 @@ async def completions(request: Request) -> Any:
         with torch.inference_mode():
             output = model.generate(**inputs, **gen_kwargs)
         text = tokenizer.decode(output[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
-        return {
+        return JSONResponse(content={
             "id": f"chatcmpl-{created}",
             "object": "chat.completion",
             "created": created,
             "model": model_name,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": int(inputs["input_ids"].shape[1]), "completion_tokens": len(text), "total_tokens": 0},
-        }
+        }, media_type="application/json; charset=utf-8")
 
     streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
     thread = threading.Thread(target=model.generate, kwargs={**inputs, **gen_kwargs, "streamer": streamer})

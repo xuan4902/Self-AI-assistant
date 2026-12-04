@@ -52,27 +52,33 @@
 
 
 ```
+# 1.0 conda 换清华源（不换的话建环境要等十几分钟）
+conda config --add channels https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/main/
+conda config --add channels https://mirrors.tuna.tsinghua.edu.cn/anaconda/pkgs/free/
+conda config --set show_channel_urls yes
+
 # 1.1 独立环境。用 -p 指定到 E 盘，避免默认塞进 C:\Users\...\miniconda3\envs
 conda create -p E:\envs\toneft python=3.11 -y
 conda activate E:\envs\toneft
 python -m pip install -U pip
 
-# 1.2 换国内源（可选但强烈建议）
-pip config set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
+# 1.2 pip 换阿里源（实测 index 延迟 0.5s，清华 2.6s）
+pip config set global.index-url https://mirrors.aliyun.com/pypi/simple
 
-# 1.3 PyTorch。4060 是 Ada（sm89），cu126 足够；必须用官方源，挂清华源会下成 CPU 版
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu126
+# 1.3 PyTorch 走阿里云 pytorch 镜像（实测 2.4MB/s；官方源在国内基本连不上）
+#     只装 torch 就够，torchvision / torchaudio 训练用不到，省 500MB
+pip install torch -f https://mirrors.aliyun.com/pytorch-wheels/cu126
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_capability(0))"
 # 期望：2.x.x+cu126  True  (8, 9)
 ```
 
-
-
 ```
-# 1.4 训练框架 LLaMA-Factory（放 E 盘，别放 C 盘）
+# 1.4 训练框架：不要 git clone（GitHub 直连很慢），用 ghfast 代理下官方 zip
 cd E:\code\AI
-git clone --depth 1 https://github.com/hiyouga/LLaMA-Factory.git
-cd LLaMA-Factory
+curl.exe -L -o LlamaFactory.zip https://ghfast.top/https://github.com/hiyouga/LLaMA-Factory/archive/refs/heads/main.zip
+Expand-Archive LlamaFactory.zip -DestinationPath .
+Rename-Item LLaMA-Factory-main LlamaFactory
+cd LlamaFactory
 pip install -e .
 pip install -r requirements/metrics.txt
 
@@ -84,21 +90,25 @@ llamafactory-cli version
 
 环境变量（`setx` 只对新开的 PowerShell 生效，设完重开窗口）：
 
-
-
 ```
 setx HF_ENDPOINT https://hf-mirror.com      # HuggingFace 国内镜像
 setx HF_HOME E:\models\hf                    # 权重缓存别堆 C 盘
 ```
 
-下载基座（ModelScope 比 HF 稳，约 8GB）：
-
-
+下载基座（ModelScope 实测 4.3MB/s，比 HF 官方快得多，约 30~40 分钟）：
 
 ```
-conda activate toneft
+conda activate E:\envs\toneft
 pip install modelscope
 modelscope download --model Qwen/Qwen3-4B-Instruct-2507 --local_dir E:/models/Qwen3-4B-Instruct-2507
+```
+
+断了重跑同一条命令会续传。首选失败就换 hf-mirror：
+
+```
+pip install -U huggingface_hub
+$env:HF_ENDPOINT="https://hf-mirror.com"
+hf download Qwen/Qwen3-4B-Instruct-2507 --local-dir E:/models/Qwen3-4B-Instruct-2507
 ```
 
 > 训练前把浏览器、微信、游戏、PyCharm 的 GPU 预览都关掉。你现在可用内存只有 0.8GB，训练要 6GB 以上，
@@ -185,7 +195,7 @@ python prepare_data.py
 
 
 ```
-conda activate toneft
+conda activate E:\envs\toneft
 cd E:\code\AI\AGI项目\AGI-saber\finetune
 llamafactory-cli train train_qwen3_4b_qlora.yaml
 ```
@@ -195,8 +205,7 @@ llamafactory-cli train train_qwen3_4b_qlora.yaml
 
 
 ```
-# 临时改 yaml：max_samples 改 60、num_train_epochs 改 1、save_steps 改 30，然后
-llamafactory-cli train train_qwen3_4b_qlora.yaml
+llamafactory-cli train train_smoke.yaml
 ```
 
 关键参数为什么这么设（`train_qwen3_4b_qlora.yaml` 里已写好）：
@@ -245,11 +254,13 @@ llamafactory-cli train train_qwen3_4b_qlora.yaml
 
 
 ```
-# 两个服务各起一个（基座 8080、微调 8081，见第 5 节）
-python eval_ab.py --prompts data/eval_prompts.jsonl `
-    --url-a http://127.0.0.1:8080/v1/chat/completions --model-a qwen3-base `
-    --url-b http://127.0.0.1:8081/v1/chat/completions --model-b agi-saber-tone `
-    --reference data/tone_eval.jsonl --out eval_report.md
+# 8GB 显存塞不下两个 4B 模型，所以「先生成、后打分」，不要同时起两个服务
+# ① 先起基座（不挂 adapter），生成基座答案
+python eval_ab.py gen --url http://127.0.0.1:8080/v1/chat/completions --model qwen3-base --out answers_base.json
+# ② 关掉基座，改挂 adapter 再生成一遍
+python eval_ab.py gen --url http://127.0.0.1:8080/v1/chat/completions --model agi-saber-tone --out answers_tuned.json
+# ③ 离线对比，不占显存
+python eval_ab.py compare --a answers_base.json --b answers_tuned.json --reference data/tone_eval.jsonl --out eval_report.md
 ```
 
 报告会算：与你自己原文的字符二元组相似度、句均长、口语密度、复读题干率 —— 比肉眼看更客观。
@@ -265,7 +276,7 @@ python eval_ab.py --prompts data/eval_prompts.jsonl `
 
 
 ```
-conda activate toneft
+conda activate E:\envs\toneft
 cd E:\code\AI\AGI项目\AGI-saber\finetune
 
 # 终端 1：基座 + LoRA，起在 8080
@@ -420,3 +431,34 @@ python -m pytest app/tests/test_planner.py app/tests/test_config.py -q
 | `eval_ab.py`                | 基座 / 微调 A/B 盲评 + 文风客观指标           |
 | `Modelfile`                 | Ollama 部署文件                       |
 | `raw/`                      | 放你的语料                             |
+***
+
+## 8. 本机实装结果（2026-12-01 已装好）
+
+| 项 | 实装结果 |
+| --- | --- |
+| conda 环境 | `E:\envs\toneft`（Python 3.11.18，用 `-p` 建的，没进默认 envs 目录） |
+| PyTorch | `2.12.0+cu126`，`cuda=True`，算力 `(8, 9)` |
+| LLaMA-Factory | `0.9.6.dev0`，源码在 `E:\code\AI\LlamaFactory` |
+| transformers | **`4.57.6`**（装了 5.x 会报 `every_n_layers`，必须降回 4.57） |
+| peft / trl / bnb | `0.18.1` / `0.24.0` / `0.50.2` |
+| 基座 | `E:\models\Qwen3-4B-Instruct-2507`，14 个文件 / 7.51GB（3 个分片：3.69 + 3.71 + 0.09） |
+| 冒烟验证 | 3 步训练跑通（train_loss 3.40），`serve_local.py` 起服务后能正常回答 |
+
+**注意：这台机器没做过 `conda init`，`conda activate` 会静默失败**（python 会落到别的解释器）。所以一律用全路径，或者用 `run_train.ps1`。
+
+```powershell
+# 训练（等价于 llamafactory-cli train xxx.yaml）
+cd E:\code\AI\AGI项目\AGI-saber\finetune
+pwsh -File run_train.ps1                 # 冒烟：60 条 / 30 步
+pwsh -File run_train.ps1 train_qwen3_4b_qlora.yaml   # 正式训练
+
+# 数据处理
+& 'E:\envs\toneft\python.exe' prepare_data.py --neutralize --api-url https://open.bigmodel.cn/api/paas/v4/chat/completions --model glm-4.7-flash --api-key-env LLM_API_KEY --env-file ..\.env
+
+# 推理服务
+& 'E:\envs\toneft\python.exe' serve_local.py --model E:/models/Qwen3-4B-Instruct-2507 --adapter saves/qwen3-4b-tone --port 8080
+```
+
+**代理问题**：系统代理是 `127.0.0.1:7890`，pip 走它会卡死（torch 卡在 344MB 不动就是这原因）。所有下载/安装都加了 `NO_PROXY=*`；`run_train.ps1` 里也已设好。
+`E:\models\wheels\torch-...whl`（2.6GB）装完就没用了，想省空间可以删。

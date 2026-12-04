@@ -1,0 +1,5 @@
+# 约束文件：锁死 CUDA 版 torch，防止 pip install -e . 时被 PyPI 上的 CPU 版 torch 顶掉
+# PyPI 的 Windows torch 是 CPU 构建，装上去会变成 cuda=False，训练直接失败
+torch==2.12.0+cu126
+transformers==4.57.6
+

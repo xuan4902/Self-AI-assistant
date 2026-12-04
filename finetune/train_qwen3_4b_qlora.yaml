@@ -3,7 +3,7 @@
 ### 显存实测预期：约 4.5~5.5 GB（含 Windows WDDM 预留），留出 2GB 余量
 
 ### model
-model_name_or_path: Qwen/Qwen3-4B-Instruct-2507   # 也可换成本地路径 E:/models/Qwen3-4B-Instruct-2507
+model_name_or_path: E:/models/Qwen3-4B-Instruct-2507   # 也可换成本地路径 E:/models/Qwen3-4B-Instruct-2507
 trust_remote_code: true
 template: qwen3_nothink                          # 25xx 系列 Instruct 用不思考模板，避免输出 思考过程
 

@@ -1,0 +1,11 @@
+{
+  "tone_style": {
+    "file_name": "tone_train.jsonl",
+    "columns": {
+      "prompt": "instruction",
+      "query": "input",
+      "response": "output",
+      "system": "system"
+    }
+  }
+}
