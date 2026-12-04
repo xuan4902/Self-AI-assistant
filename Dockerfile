@@ -1,7 +1,7 @@
 # 纯 Python FastAPI 运行镜像：固定次版本和多平台 manifest digest、非 root、带健康检查。
 # digest 通过已配置的 Docker 镜像站实测获取；升级基础镜像时必须同步更新。
 
-FROM python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+FROM python:3.15.2-slim-bookworm@sha256:498829c717b1e59fc42f0e7865eafe4e04ca0f70a3769d4ae70ba218df54507c
 
 ARG PIP_INDEX_URL=https://pypi.org/simple
 
